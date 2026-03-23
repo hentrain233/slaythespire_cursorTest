@@ -1262,6 +1262,44 @@ body::after {
   display: none !important;
 }
 
+.site-watermark {
+  position: fixed;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 120;
+  pointer-events: none;
+  user-select: none;
+  padding: 0.42rem 1.2rem;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 162, 39, 0.58);
+  background: rgba(10, 14, 22, 0.88);
+  color: rgba(245, 220, 160, 0.95);
+  font-size: 0.92rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  animation: watermark-breathe 2.8s ease-in-out infinite;
+}
+
+@keyframes watermark-breathe {
+  0%,
+  100% {
+    box-shadow:
+      0 8px 22px rgba(0, 0, 0, 0.42),
+      0 0 0 rgba(201, 162, 39, 0);
+    border-color: rgba(201, 162, 39, 0.52);
+    color: rgba(245, 220, 160, 0.9);
+  }
+  50% {
+    box-shadow:
+      0 10px 26px rgba(0, 0, 0, 0.5),
+      0 0 18px rgba(201, 162, 39, 0.48);
+    border-color: rgba(201, 162, 39, 0.78);
+    color: rgba(255, 232, 176, 0.98);
+  }
+}
+
 .card.card--view {
   cursor: default;
   pointer-events: none;
