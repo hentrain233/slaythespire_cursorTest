@@ -8,7 +8,6 @@
 - Repo: <https://github.com/hentrain233/slaythespire_cursorTest>
 - Web: <https://hentrain233.github.io/slaythespire_cursorTest/>
 
-> 如果网页还没生效，到 `Settings -> Pages` 选择 `Deploy from a branch`，分支设为 `main / (root)`，等待 1-3 分钟。
 
 ## Gameplay Snapshot
 
