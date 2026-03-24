@@ -6,13 +6,15 @@ export function syncEnergyAfterDebugToggleSystem({
   state,
   DEBUG_ENERGY,
   INITIAL_ENERGY_MAX,
+  MAX_ENERGY_CAP = 99,
 }) {
   if (state.phase !== 'playing') return;
   if (state.debugMode) {
-    state.energyMax = DEBUG_ENERGY;
-    state.energy = DEBUG_ENERGY;
+    const v = Math.min(MAX_ENERGY_CAP, DEBUG_ENERGY);
+    state.energyMax = v;
+    state.energy = v;
   } else {
-    state.energyMax = INITIAL_ENERGY_MAX;
+    state.energyMax = Math.min(MAX_ENERGY_CAP, INITIAL_ENERGY_MAX);
     state.energy = Math.min(state.energy, state.energyMax);
   }
 }

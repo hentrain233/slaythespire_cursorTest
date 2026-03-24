@@ -11,6 +11,7 @@ export function cacheEls() {
     turnDisplay: document.getElementById('turn-display'),
     energyDisplay: document.getElementById('energy-display'),
     energyMaxDisplay: document.getElementById('energy-max-display'),
+    energyOrbs: document.getElementById('energy-orbs'),
     coinsDisplay: document.getElementById('coins-display'),
     playerBuffs: document.getElementById('player-buffs'),
     enemyBuffs: document.getElementById('enemy-buffs'),

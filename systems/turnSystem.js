@@ -7,6 +7,7 @@ import { CARD_KEYWORD } from '../data/cardMeta.js';
 export function tickPlayerDebuffsEndOfPlayerTurnSystem({ state }) {
   if (state.playerWeakTurns > 0) state.playerWeakTurns -= 1;
   if (state.playerVulnerableTurns > 0) state.playerVulnerableTurns -= 1;
+  if (state.playerFragileTurns > 0) state.playerFragileTurns -= 1;
 }
 
 export function reshuffleDiscardIntoDrawIfNeededSystem({ state, shuffleFn, log, onCardShuffledIntoDraw }) {
@@ -99,5 +100,6 @@ export function onTurnBeginSystem({
   const drawn = drawCardsFn(DRAW_PER_TURN);
   const energyLabel = state.debugMode ? DEBUG_ENERGY_DISPLAY : `${state.energy}/${state.energyMax}`;
   log(`第 ${state.turn} 回合开始：能量 ${energyLabel}，抽牌 ${DRAW_PER_TURN} 张（实际抽到 ${drawn} 张）。`);
+  return drawn;
 }
 

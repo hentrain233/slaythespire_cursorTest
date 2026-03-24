@@ -2,20 +2,20 @@ export const ENEMIES = {
   grayRat: {
     id: 'grayRat',
     name: '灰鼠',
-    maxHp: 60,
+    maxHp: 55,
     behavior: {
       type: 'cycle',
       steps: [
         { type: 'attack', base: 6 },
-        { type: 'buff', strength: 1, fortitude: 1 },
-        { type: 'block', base: 5, scaleByFortitude: true },
+        { type: 'buff', strength: 2, fortitude: 2 },
+        { type: 'block', base: 9, scaleByFortitude: true },
       ],
     },
   },
   slime: {
     id: 'slime',
     name: '史莱姆',
-    maxHp: 80,
+    maxHp: 60,
     behavior: {
       type: 'cycle',
       steps: [
@@ -42,14 +42,30 @@ export const ENEMIES = {
   chestMimic: {
     id: 'chestMimic',
     name: '宝箱怪',
-    maxHp: 40,
+    maxHp: 35,
     behavior: {
       type: 'chestMimic',
       steps: [
         { type: 'gainBlock', block: 30 },
         { type: 'blockStrikeAndSteal' },
+        { type: 'escape' },
       ],
       eventKillBonusCoins: 100,
+    },
+  },
+  goblinGang: {
+    id: 'goblinGang',
+    name: '小地精们',
+    maxHp: 54,
+    behavior: {
+      type: 'tripleUnit',
+      unitCount: 3,
+      unitHpMin: 12,
+      unitHpMax: 18,
+      unitKinds: ['trickster', 'taunter', 'mage'],
+      trickster: { attackBase: 4, gainStrengthPerTurn: 1 },
+      taunter: { applyVulnerable: 1, applyFragile: 1 },
+      mage: { addHandCardTemplateId: 'magicExplosion' },
     },
   },
   witheredToad: {
@@ -58,7 +74,7 @@ export const ENEMIES = {
     maxHp: 130,
     behavior: {
       type: 'cycle',
-      seedStart: 3,
+      seedStart: 2,
       seedGrowthPerCycle: 1,
       steps: [
         { type: 'addStatusToDiscard', templateId: 'withered', amountFromState: 'witheredToadSeedCount' },
@@ -100,11 +116,11 @@ export const ENEMIES = {
     maxHp: 80,
     behavior: {
       type: 'moltingSnake',
-      preMolting: { attack: 6, gainStrength: 1 },
+      preMolting: { attack: 8, gainStrength: 1 },
       postMolting: {
         step0Weak: 3,
         step1Fortitude: 1,
-        step1Block: 5,
+        step1Block: 9,
       },
     },
   },
@@ -118,15 +134,15 @@ export const ENEMIES = {
       sleepAddDiscardCard: 'drowsy',
       steps: [
         { type: 'attack', base: 16 },
-        { type: 'debuff', weak: 1, vulnerable: 2 },
-        { type: 'buffAndBlock', strength: 1, fortitude: 1, block: 10 },
+        { type: 'debuff', weak: 2, vulnerable: 2 },
+        { type: 'buffAndBlock', strength: 1, fortitude: 1, block: 20 },
         { type: 'multiAttack', hits: 5, perHitBase: 2 },
       ],
     },
   },
 };
 
-export const NORMAL_ENEMY_IDS = ['grayRat', 'slime', 'appleBorerPair', 'chestMimic'];
+export const NORMAL_ENEMY_IDS = ['grayRat', 'slime', 'appleBorerPair', 'chestMimic', 'goblinGang'];
 export const ELITE_ENEMY_IDS = ['lihuabird', 'gargoyle'];
 export const BOSS_ENEMY_IDS = ['diablo', 'witheredToad'];
 

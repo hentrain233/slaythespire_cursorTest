@@ -36,6 +36,10 @@ export function applyIncomingPlayerDebuffWithRelicSystem({ state, type, amount, 
     state.playerVulnerableTurns += n;
     return n;
   }
+  if (type === 'fragile') {
+    state.playerFragileTurns += n;
+    return n;
+  }
   return 0;
 }
 
@@ -111,7 +115,7 @@ export function applyTurnStartRelicsSystem({ state, logFn }) {
       (m, r) => Math.max(m, Number(r?.effects?.noAttackTurnStartEnergyNextTurn ?? 0)),
       1,
     );
-    state.energy += bonus;
+    state.energy = Math.min(99, Number(state.energy ?? 0) + bonus);
     state.relicChargeBatteryPending = false;
     if (typeof logFn === 'function') logFn(`遗物「充能电池」生效：本回合额外获得 ${bonus} 点能量。`);
   }

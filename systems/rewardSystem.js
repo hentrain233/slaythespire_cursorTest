@@ -1,12 +1,24 @@
 import { PROBABILITY_CONFIG } from '../data/probabilities.js';
+import { CHARACTER_IDS } from '../data/characters.js';
 
-export function buildRewardPoolTemplateIdsSystem({ templateIds, excludedTemplateIds, templates = {} }) {
+export function buildRewardPoolTemplateIdsSystem({
+  templateIds,
+  excludedTemplateIds,
+  templates = {},
+  selectedCharacterId = null,
+}) {
   const excluded = new Set(excludedTemplateIds);
   return templateIds.filter((id) => {
     if (excluded.has(id)) return false;
     const t = templates[id];
     if (!t) return false;
     if ((t.category ?? 'normal') !== 'normal') return false;
+    if (t.rewardPoolExcluded) return false;
+    if (t.sharedAllCharacters) return true;
+    const exclusive = t.exclusiveToCharacterId ?? null;
+    if (exclusive && selectedCharacterId && exclusive !== selectedCharacterId) return false;
+    // Default rule: normal reward cards are warrior-only unless explicitly shared/exclusive.
+    if (!exclusive && selectedCharacterId && selectedCharacterId !== CHARACTER_IDS.WARRIOR) return false;
     return true;
   });
 }

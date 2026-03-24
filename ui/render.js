@@ -15,13 +15,20 @@ export function typeLabel(kind) {
   return '技能';
 }
 
+export function cardTypeLabel(card) {
+  if (card?.category === 'status') return '状态';
+  if (card?.category === 'curse') return '诅咒';
+  return typeLabel(card?.kind);
+}
+
 export function renderCardFaceHtml(card, opts = {}) {
   const costClass = opts.costClass ?? 'card-cost';
+  const costText = card.costDisplay ?? card.cost;
   return `
     <span class="card-holo" aria-hidden="true"></span>
-    <span class="${costClass}">${card.cost}</span>
+    <span class="${costClass}">${costText}</span>
     <div class="card-name">${escapeHtml(card.name)}</div>
-    <div class="card-type">${typeLabel(card.kind)}</div>
+    <div class="card-type">${cardTypeLabel(card)}</div>
     <div class="card-desc">${escapeHtml(card.desc)}</div>
   `;
 }
@@ -33,7 +40,10 @@ export function buildCardClassName(card, opts = {}) {
     : card.category === 'curse'
       ? ' card--category-curse'
       : '';
-  return `card${viewClass} ${card.kind}${categoryClass} card--rarity-${card.rarity ?? 'common'}`;
+  const rarityClass = (card.category === 'status' || card.category === 'curse')
+    ? ''
+    : ` card--rarity-${card.rarity ?? 'common'}`;
+  return `card${viewClass} ${card.kind}${categoryClass}${rarityClass}`;
 }
 
 export function renderCardViewHtml(card) {

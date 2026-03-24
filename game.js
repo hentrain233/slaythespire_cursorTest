@@ -59,7 +59,13 @@ import { GAME_TUNING } from './data/tuning.js';
 import { cacheEls } from './ui/dom.js';
 import { escapeHtml, renderCardViewHtml, renderCardFaceHtml, buildCardClassName } from './ui/render.js';
 import { bindOverlayDismiss } from './ui/overlays.js';
+import {
+  createCardFilterState,
+  renderCardFilterControls,
+  filterAndSortCardItems,
+} from './ui/cardFilter.js';
 import { createEventUI } from './ui/eventUI.js';
+import { createShopUI } from './ui/shopUI.js';
 import { createState } from './core/state.js';
 import { createGameLoop } from './core/gameLoop.js';
 import {
@@ -90,7 +96,7 @@ import {
   resetAppleBorerStateSystem,
   executeEnemyTurnSystem,
 } from './systems/enemySystem.js';
-import { buildEnemyIntentHTML } from './systems/enemyIntentSystem.js';
+import { buildEnemyIntentHTML, buildMultiUnitIntentHtmlSystem } from './systems/enemyIntentSystem.js';
 import { pickRandomEventIdSystem } from './systems/eventSystem.js';
 import {
   prepareEventStateSystem,
@@ -115,7 +121,11 @@ import {
 import { initializeBattleStateSystem } from './systems/battleSetupSystem.js';
 import { applyCardEffectsSystem } from './systems/playCardEffectsSystem.js';
 import { canPlayUnderDecisiveBattleSystem, playFromHandSystem } from './systems/playCardSystem.js';
-import { canPayArcaneKindlingSystem, payArcaneKindlingSystem } from './systems/cardKeywordSystem.js';
+import {
+  canPayArcaneKindlingSystem,
+  payArcaneKindlingSystem,
+  collectArcaneKindlingFuelIndexesSystem,
+} from './systems/cardKeywordSystem.js';
 import {
   syncEnergyAfterDebugToggleSystem,
   classifyFloorTypeSystem,
@@ -133,18 +143,28 @@ import {
 } from './systems/uiStateSystem.js';
 import { buildPlayerBuffChipsSystem, buildEnemyBuffChipsSystem } from './systems/buffSystem.js';
 import {
+  spawnFlyingCardSystem,
+  buildHandInsertRectSystem,
+  sleepMsSystem,
+} from './systems/cardFlyAnimationSystem.js';
+import { createTurnFlowSystem } from './systems/turnFlowSystem.js';
+import {
+  buildShopCardOffersSystem,
+  buildShopRelicOffersSystem,
+  getShopServiceCostSystem,
+} from './systems/shopSystem.js';
+import {
   tickPlayerDebuffsEndOfPlayerTurnSystem,
   reshuffleDiscardIntoDrawIfNeededSystem,
-  drawOneSystem,
   drawCardsSystem,
-  discardEntireHandSystem,
-  onTurnBeginSystem,
 } from './systems/turnSystem.js';
 
 const INITIAL_ENERGY_MAX = GAME_TUNING.player.initialEnergyMax;
+const MAX_ENERGY_CAP = Number(GAME_TUNING.player.maxEnergyCap ?? 99);
 /** DEBUG 模式下的能量显示为 ∞，内部用足够大的数值 */
 const DEBUG_ENERGY = GAME_TUNING.debug.energy;
 const DRAW_PER_TURN = GAME_TUNING.player.drawPerTurn;
+const MAX_SEEDS_PER_TURN = Number(GAME_TUNING.seed?.maxPlantPerTurn ?? 99);
 const PLAYER_MAX_HP = GAME_TUNING.player.maxHp;
 /** 路线节点固定为 10：首层祝福，第 5 层商店，末层 BOSS，倒数第二层篝火 */
 const MAP_FLOOR_COUNT = Number(SHOP_CONFIG.route.nodeCount ?? 10);
@@ -162,8 +182,14 @@ const KIND_ORDER_FOR_DECK_VIEW = { attack: 0, defend: 1, power: 2, skill: 3 };
 const STRIKE_BASE_DAMAGE = GAME_TUNING.combat.strikeBaseDamage;
 /** 防御默认基础格挡 */
 const DEFEND_BASE_BLOCK = GAME_TUNING.combat.defendBaseBlock;
+/** 脆弱：仅卡牌提供的格挡按该倍率结算 */
+const FRAGILE_CARD_BLOCK_MULT = Number(GAME_TUNING.combat.fragileCardBlockMultiplier ?? 0.5);
 /** 多段攻击：每段红光/受击间隔（毫秒），略大于单次动画时长 */
 const MULTI_HIT_EFFECT_GAP_MS = GAME_TUNING.combat.multiHitEffectGapMs;
+const DRAW_CARD_FLY_DURATION_MS = Number(GAME_TUNING.animation?.drawCardFlyDurationMs ?? 430);
+const DRAW_CARD_INTERVAL_MS = Number(GAME_TUNING.animation?.drawCardIntervalMs ?? 0);
+const DISCARD_CARD_FLY_DURATION_MS = Number(GAME_TUNING.animation?.discardCardFlyDurationMs ?? 330);
+const DISCARD_CARD_INTERVAL_MS = Number(GAME_TUNING.animation?.discardCardIntervalMs ?? 0);
 
 /** 牌面定义（默认值） */
 const DEFAULT_TEMPLATES = {
@@ -382,6 +408,7 @@ function buildRunFloorTypes() {
     nodeCount: MAP_FLOOR_COUNT,
     fixedTypes: {
       0: 'blessing',
+      1: 'normal',
       [SHOP_FLOOR_INDEX]: 'shop',
       [MAP_FLOOR_COUNT - 2]: 'camp',
       [MAP_FLOOR_COUNT - 1]: 'boss',
@@ -498,6 +525,11 @@ const BLESSING_POOL = BLESSING_CONFIG.blessings || CARD_CONFIG.blessings || DEFA
 
 /** @type {'draw' | 'discard' | 'exhaust' | null} */
 let pileOverlayView = null;
+let uiAnimationLockCount = 0;
+let pendingArcaneFuelIndex = null;
+let pendingToleranceTransformUid = null;
+const collectionCardFilterState = createCardFilterState();
+const debugCardFilterState = createCardFilterState();
 
 function log(msg) {
   const line = document.createElement('div');
@@ -530,11 +562,14 @@ function placeHoverTooltip(el, clientX, clientY) {
   el.style.top = `${top}px`;
 }
 
-function bindHoverTooltip(targetEl, text) {
-  if (!targetEl || !text) return;
+function bindHoverTooltip(targetEl, textOrGetter) {
+  if (!targetEl || !textOrGetter) return;
   targetEl.removeAttribute('title');
   const tipEl = ensureHoverTooltipEl();
+  const readText = () => (typeof textOrGetter === 'function' ? textOrGetter() : textOrGetter);
   const show = (e) => {
+    const text = readText();
+    if (!text) return;
     tipEl.textContent = text;
     tipEl.hidden = false;
     placeHoverTooltip(tipEl, e.clientX ?? 0, e.clientY ?? 0);
@@ -552,6 +587,40 @@ function bindHoverTooltip(targetEl, text) {
   targetEl.addEventListener('blur', hide);
 }
 
+function getEnergyColorByCharacter() {
+  if (state.selectedCharacterId === CHARACTER_IDS.WARRIOR) return '#d56a6a';
+  if (state.selectedCharacterId === CHARACTER_IDS.NATURE_MAGE) return '#66c38e';
+  return '#8ec5ff';
+}
+
+function renderEnergyOrbsUI() {
+  const el = els.energyOrbs;
+  if (!el) return;
+  const current = Math.max(0, Number(state.energy ?? 0));
+  const max = Math.max(0, Number(state.energyMax ?? 0));
+  el.style.setProperty('--energy-color', getEnergyColorByCharacter());
+  el.classList.remove('hand-energy--infinite');
+  el.innerHTML = '';
+  if (state.debugMode) {
+    el.classList.add('hand-energy--infinite');
+    el.textContent = '∞';
+    return;
+  }
+  const capped = Math.min(current, 20);
+  for (let i = 0; i < capped; i += 1) {
+    const dot = document.createElement('span');
+    dot.className = 'energy-orb';
+    if (i >= max) dot.classList.add('energy-orb--overflow');
+    el.appendChild(dot);
+  }
+  if (current > 20) {
+    const extra = document.createElement('span');
+    extra.className = 'energy-orb-extra';
+    extra.textContent = `+${current - 20}`;
+    el.appendChild(extra);
+  }
+}
+
 function showBattleStartToast(text = '开始战斗') {
   const el = els.battleStartToast;
   if (!el) return;
@@ -561,6 +630,22 @@ function showBattleStartToast(text = '开始战斗') {
   showBattleStartToast._timer = setTimeout(() => {
     el.style.opacity = '0';
   }, 800);
+}
+
+function lockUiForAnimation() {
+  uiAnimationLockCount += 1;
+  refreshUI();
+}
+
+function unlockUiForAnimation() {
+  uiAnimationLockCount = Math.max(0, uiAnimationLockCount - 1);
+  refreshUI();
+}
+
+const spawnFlyingCard = spawnFlyingCardSystem;
+
+function buildHandInsertRect(slotIndex) {
+  return buildHandInsertRectSystem({ handEl: els.hand, slotIndex });
 }
 
 /**
@@ -637,8 +722,29 @@ function addCardToPlayerDiscard(templateId) {
 function addCardToPlayerHand(templateId) {
   const t = TEMPLATES[templateId];
   if (!t) return false;
-  state.hand.push(instantiateCard(t));
-  return true;
+  const card = instantiateCard(t);
+  state.hand.push(card);
+  return card;
+}
+
+function createCardByTemplateId(templateId, upgraded = false) {
+  const base = TEMPLATES[templateId];
+  if (!base) return null;
+  const card = instantiateCard(base);
+  if (!upgraded) return card;
+  const patch = UPGRADE_RULES[templateId];
+  if (!patch) {
+    card.name = `${card.name}+`;
+    card.upgraded = true;
+    return card;
+  }
+  const merged = { ...card, ...patch };
+  if (patch.multiHit) {
+    merged.multiHit = { count: patch.multiHit.count, perHit: patch.multiHit.perHit };
+  }
+  merged.name = `${card.name}+`;
+  merged.upgraded = true;
+  return merged;
 }
 
 function rollRunRelicRewardCandidate() {
@@ -794,12 +900,12 @@ function getAppleBorerTargetIndex(preferred = null) {
   return getAppleBorerTargetIndexSystem({ state, preferred });
 }
 
-function createAppleBorerActionBag() {
-  return createAppleBorerActionBagSystem({ shuffleFn: shuffle });
+function createAppleBorerActionBag(actions = null) {
+  return createAppleBorerActionBagSystem({ shuffleFn: shuffle, actions });
 }
 
-function resetAppleBorerState(inBattle = false) {
-  return resetAppleBorerStateSystem({ state, inBattle, shuffleFn: shuffle });
+function resetAppleBorerState(inBattle = false, enemyId = state.activeEnemyId, def = ENEMIES[enemyId]) {
+  return resetAppleBorerStateSystem({ state, inBattle, shuffleFn: shuffle, enemyId, def });
 }
 
 function beginCardDrag(handIndex, e) {
@@ -816,6 +922,7 @@ function finishCardDrag() {
 
 function renderAppleBorerUnits() {
   if (!els.enemyHitWrap) return;
+  els.enemyHitWrap.classList.toggle('enemy-hit-wrap--multi', isAppleBorerEncounter());
   if (!isAppleBorerEncounter()) {
     els.enemyHitWrap.innerHTML = '<div class="enemy-shard-host" id="enemy-shard-host" aria-hidden="true"></div><div class="cube cube--enemy" id="enemy-cube"></div>';
     els.enemyShardHost = document.getElementById('enemy-shard-host');
@@ -838,18 +945,53 @@ function renderAppleBorerUnits() {
   els.enemyHitWrap.innerHTML = '';
   const group = document.createElement('div');
   group.className = 'enemy-pair';
+  const isGoblin = state.activeEnemyId === 'goblinGang';
+  if (isGoblin) {
+    group.style.gap = '0.45rem';
+  }
   state.appleBorerUnitsHp.forEach((hp, idx) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'enemy-unit-wrap';
+    const intentHtml = buildMultiUnitIntentHtmlSystem({
+      state,
+      ENEMIES,
+      applyEnemyOutgoingDamage,
+      createAppleBorerActionBag,
+      unitIndex: idx,
+    });
+    const intent = document.createElement('span');
+    intent.className = 'enemy-unit-intent';
+    intent.innerHTML = intentHtml;
+    wrap.appendChild(intent);
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'enemy-unit';
     if (hp <= 0) btn.classList.add('enemy-unit--dead');
-    const pct = Math.max(0, Math.min(100, (Math.max(0, hp) / 30) * 100));
+    const maxHp = Math.max(1, Number(state.appleBorerUnitsMaxHp?.[idx] ?? 30));
+    const pct = Math.max(0, Math.min(100, (Math.max(0, hp) / maxHp) * 100));
+    const kind = state.appleBorerUnitKinds?.[idx];
+    const label = !isGoblin
+      ? `蛀虫 ${idx + 1}`
+      : kind === 'trickster'
+        ? `调皮地精 ${idx + 1}`
+        : kind === 'taunter'
+          ? `嘲讽地精 ${idx + 1}`
+          : `魔法地精 ${idx + 1}`;
+    const buffs = [];
+    const str = Number(state.appleBorerUnitsStrength?.[idx] ?? 0);
+    const weak = Number(state.appleBorerUnitsWeakTurns?.[idx] ?? 0);
+    const vuln = Number(state.appleBorerUnitsVulnerableTurns?.[idx] ?? 0);
+    if (str > 0) buffs.push(`力${str}`);
+    if (weak > 0) buffs.push(`虚${weak}`);
+    if (vuln > 0) buffs.push(`易${vuln}`);
+    const buffText = buffs.length > 0 ? buffs.join(' ') : '—';
     btn.innerHTML = `
-      <span class="enemy-unit-name">蛀虫 ${idx + 1}</span>
+      <span class="enemy-unit-name">${label}</span>
       <div class="enemy-unit-hpbar" aria-hidden="true">
         <div class="enemy-unit-hpbar-inner" style="width: ${pct}%"></div>
       </div>
-      <span class="enemy-unit-hp">${Math.max(0, hp)}/30</span>
+      <span class="enemy-unit-hp">${Math.max(0, hp)}/${maxHp}</span>
+      <span class="enemy-unit-hp">${buffText}</span>
     `;
     btn.addEventListener('dragover', (e) => {
       if (!isAppleBorerEncounter() || hp <= 0) return;
@@ -865,7 +1007,8 @@ function renderAppleBorerUnits() {
       finishCardDrag();
       if (playFromHand(handIndex, idx, true)) refreshUI();
     });
-    group.appendChild(btn);
+    wrap.appendChild(btn);
+    group.appendChild(wrap);
   });
   els.enemyHitWrap.appendChild(group);
 }
@@ -939,9 +1082,30 @@ function fillCollectionGrid() {
   const grid = els.collectionGrid;
   if (!grid) return;
   grid.innerHTML = '';
-  state.runDeck.forEach((runCard) => {
+  let filterMount = document.getElementById('collection-card-filter');
+  if (!filterMount) {
+    filterMount = document.createElement('div');
+    filterMount.id = 'collection-card-filter';
+    const parent = grid.parentElement;
+    if (parent) parent.insertBefore(filterMount, grid);
+  }
+  renderCardFilterControls({
+    mountEl: filterMount,
+    filterState: collectionCardFilterState,
+    onChange: () => fillCollectionGrid(),
+  });
+
+  const items = state.runDeck.map((runCard) => {
     const base = TEMPLATES[runCard.templateId];
     const t = runCard.upgraded ? instantiateRunDeckCard(runCard) : base;
+    return { runCard, card: t };
+  });
+  const filteredItems = filterAndSortCardItems({
+    items,
+    filterState: collectionCardFilterState,
+    getCard: (x) => x.card,
+  });
+  filteredItems.forEach(({ runCard, card: t }) => {
     if (!t) return;
     const wrap = document.createElement('div');
     wrap.className = 'collection-card-wrap';
@@ -974,14 +1138,27 @@ function fillDebugRewardPoolGrid() {
   if (!grid) return;
   grid.innerHTML = '';
 
-  const addSectionTitle = (text) => {
-    const title = document.createElement('div');
-    title.className = 'collection-hint';
-    title.textContent = text;
-    grid.appendChild(title);
+  const createSection = (titleText, hintText = '') => {
+    const section = document.createElement('section');
+    section.className = 'debug-section';
+    const title = document.createElement('h4');
+    title.className = 'debug-section-title';
+    title.textContent = titleText;
+    section.appendChild(title);
+    if (hintText) {
+      const hint = document.createElement('p');
+      hint.className = 'debug-section-hint';
+      hint.textContent = hintText;
+      section.appendChild(hint);
+    }
+    const body = document.createElement('div');
+    body.className = 'debug-btn-grid';
+    section.appendChild(body);
+    grid.appendChild(section);
+    return { section, body };
   };
 
-  addSectionTitle('DEBUG 功能');
+  const quick = createSection('快速调试');
   const addCoinsBtn = document.createElement('button');
   addCoinsBtn.type = 'button';
   addCoinsBtn.className = 'btn';
@@ -991,8 +1168,7 @@ function fillDebugRewardPoolGrid() {
     log('[DEBUG] 已获得 100 金币。');
     refreshUI();
   });
-  grid.appendChild(addCoinsBtn);
-
+  quick.body.appendChild(addCoinsBtn);
   const fullHealBtn = document.createElement('button');
   fullHealBtn.type = 'button';
   fullHealBtn.className = 'btn';
@@ -1002,9 +1178,63 @@ function fillDebugRewardPoolGrid() {
     log('[DEBUG] 已回复至满血。');
     refreshUI();
   });
-  grid.appendChild(fullHealBtn);
+  quick.body.appendChild(fullHealBtn);
 
-  addSectionTitle('DEBUG 遗物池');
+  const floorTypes = getRunFloorTypes();
+  const floorIndex = Number(state.nextEncounterFloor ?? 0);
+  const floorType = floorTypes[floorIndex];
+  const floorLabel = classifyFloorTypeSystem({ floorType });
+  const forcedMap = state.debugForcedEnemyByFloor || {};
+  const setForcedEnemy = (enemyId) => {
+    forcedMap[floorIndex] = enemyId;
+    state.debugForcedEnemyByFloor = forcedMap;
+    log(`[DEBUG] 第 ${floorIndex + 1} 层已指定敌人：${ENEMIES[enemyId]?.name ?? enemyId}。`);
+    fillDebugRewardPoolGrid();
+    refreshUI();
+  };
+  const clearForcedEnemy = () => {
+    delete forcedMap[floorIndex];
+    state.debugForcedEnemyByFloor = forcedMap;
+    log(`[DEBUG] 第 ${floorIndex + 1} 层已清除指定敌人。`);
+    fillDebugRewardPoolGrid();
+    refreshUI();
+  };
+  const canSetByFloor = floorType === 'normal' || floorType === 'elite' || floorType === 'boss';
+  const inEventBattle = !!state.eventBattleTag;
+  const canSetEnemy = canSetByFloor && !inEventBattle;
+  const enemySection = createSection(
+    '本层遇敌指定',
+    canSetEnemy
+    ? `当前节点：第 ${floorIndex + 1} 层（${floorLabel}）。可指定本层遇敌。`
+    : `当前节点：第 ${floorIndex + 1} 层（${floorLabel}）。仅普通/精英/BOSS 节点可指定，事件节点（含事件战）不可用。`,
+  );
+  if (canSetEnemy) {
+    const pool = floorType === 'boss'
+      ? BOSS_ENEMY_IDS
+      : floorType === 'elite'
+        ? ELITE_ENEMY_IDS
+        : NORMAL_ENEMY_IDS;
+    pool.forEach((enemyId) => {
+      const def = ENEMIES[enemyId];
+      if (!def) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn';
+      const active = forcedMap[floorIndex] === enemyId;
+      btn.textContent = `${active ? '✓ ' : ''}${def.name}`;
+      btn.addEventListener('click', () => setForcedEnemy(enemyId));
+      enemySection.body.appendChild(btn);
+    });
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn';
+    clearBtn.textContent = '清除本层指定敌人';
+    clearBtn.disabled = !forcedMap[floorIndex];
+    clearBtn.addEventListener('click', clearForcedEnemy);
+    enemySection.body.appendChild(clearBtn);
+  }
+
+  const relicSection = createSection('遗物池');
   const ownedRelics = new Set((state.relics || []).map((r) => r.id));
   const relicIds = Object.keys(RELIC_DEFS).sort((a, b) => {
     const ra = RELIC_DEFS[a];
@@ -1032,25 +1262,47 @@ function fillDebugRewardPoolGrid() {
         fillDebugRewardPoolGrid();
       }
     });
-    grid.appendChild(btn);
+    relicSection.body.appendChild(btn);
   });
 
-  addSectionTitle('DEBUG 卡牌池');
-  const sortedIds = state.runRewardPoolTemplateIds
+  const selectedCharacter = CHARACTER_DEFS[state.selectedCharacterId];
+  const selectedCharacterName = selectedCharacter?.name ?? '未选择角色';
+  const cardSection = createSection('卡牌池', `当前角色：${selectedCharacterName}。仅展示该角色可获得的奖励牌。`);
+  cardSection.section.classList.add('debug-section--cards');
+  const filterMount = document.createElement('div');
+  filterMount.className = 'card-filter-host';
+  cardSection.section.insertBefore(filterMount, cardSection.body);
+  renderCardFilterControls({
+    mountEl: filterMount,
+    filterState: debugCardFilterState,
+    onChange: () => fillDebugRewardPoolGrid(),
+  });
+  cardSection.body.classList.add('debug-card-grid');
+  const starterIds = new Set((CHARACTER_DEFS[state.selectedCharacterId]?.starterDeck || []).filter(Boolean));
+  const debugPoolIds = Array.from(new Set([
+    ...state.runRewardPoolTemplateIds,
+    ...Array.from(starterIds),
+  ]));
+  const characterScopedPool = debugPoolIds
     .slice()
-    .sort((a, b) => {
-      const ca = TEMPLATES[a];
-      const cb = TEMPLATES[b];
-      const ra = ca?.rarity ?? 'common';
-      const rb = cb?.rarity ?? 'common';
-      const order = { common: 0, uncommon: 1, rare: 2 };
-      const ro = (order[ra] ?? 9) - (order[rb] ?? 9);
-      if (ro !== 0) return ro;
-      return (ca?.name ?? a).localeCompare(cb?.name ?? b, 'zh-CN');
+    .map((templateId) => ({
+      templateId,
+      card: TEMPLATES[templateId],
+    }))
+    .filter(({ card }) => {
+      if (!card) return false;
+      const exclusive = card.exclusiveToCharacterId ?? null;
+      if (!exclusive) return true;
+      return exclusive === state.selectedCharacterId;
     });
 
-  sortedIds.forEach((templateId) => {
-    const template = TEMPLATES[templateId];
+  const sortedItems = filterAndSortCardItems({
+    items: characterScopedPool,
+    filterState: debugCardFilterState,
+    getCard: (x) => x.card,
+  });
+
+  sortedItems.forEach(({ templateId, card: template }) => {
     if (!template) return;
     const card = instantiateCardSystem(template);
     const btn = document.createElement('button');
@@ -1067,7 +1319,7 @@ function fillDebugRewardPoolGrid() {
       log(`[DEBUG] 已将「${template.name}」加入本局牌组。`);
       refreshUI();
     });
-    grid.appendChild(btn);
+    cardSection.body.appendChild(btn);
   });
 }
 
@@ -1124,307 +1376,38 @@ function applyPlayerDebuff(type, amount) {
   return applyIncomingPlayerDebuffWithRelicSystem({ state, type, amount, logFn: log });
 }
 
-function randIntInclusive(min, max) {
-  const lo = Math.floor(Math.min(min, max));
-  const hi = Math.floor(Math.max(min, max));
-  return lo + Math.floor(Math.random() * (hi - lo + 1));
-}
-
-function pickRarityByWeights(weights) {
-  const roll = Math.random() * 100;
-  let acc = 0;
-  for (const w of weights) {
-    acc += Number(w.weight) || 0;
-    if (roll < acc) return w.rarity;
-  }
-  return weights[weights.length - 1]?.rarity ?? 'common';
-}
-
-function getShopCardPriceByRarity(rarity) {
-  const range = PROBABILITY_CONFIG.shop.cardPriceByRarity[rarity] ?? PROBABILITY_CONFIG.shop.cardPriceByRarity.common;
-  return randIntInclusive(range.min, range.max);
-}
-
-function getShopRelicPriceByRarity(rarity) {
-  const range = PROBABILITY_CONFIG.shop.relicPriceByRarity[rarity] ?? PROBABILITY_CONFIG.shop.relicPriceByRarity.common;
-  return randIntInclusive(range.min, range.max);
-}
-
 function buildShopCardOffers() {
-  const pool = state.runRewardPoolTemplateIds
-    .map((id) => TEMPLATES[id])
-    .filter((t) => t && (t.category ?? 'normal') === 'normal');
-  const byRarity = {
-    common: pool.filter((c) => (c.rarity ?? 'common') === 'common'),
-    uncommon: pool.filter((c) => (c.rarity ?? 'common') === 'uncommon'),
-    rare: pool.filter((c) => (c.rarity ?? 'common') === 'rare'),
-  };
-  const offers = [];
-  const used = new Set();
-  const weights = PROBABILITY_CONFIG.shop.cardRarityWeights;
-  const count = Number(SHOP_CONFIG.inventory.cardOfferCount ?? 4);
-  for (let i = 0; i < count; i += 1) {
-    let picked = null;
-    for (let tries = 0; tries < 6 && !picked; tries += 1) {
-      const rarity = pickRarityByWeights(weights);
-      const candidates = (byRarity[rarity] || []).filter((c) => !used.has(c.id));
-      if (candidates.length > 0) {
-        picked = candidates[Math.floor(Math.random() * candidates.length)];
-      }
-    }
-    if (!picked) {
-      const fallback = pool.filter((c) => !used.has(c.id));
-      if (fallback.length > 0) picked = fallback[Math.floor(Math.random() * fallback.length)];
-    }
-    if (!picked) break;
-    used.add(picked.id);
-    const rarity = picked.rarity ?? 'common';
-    offers.push({
-      templateId: picked.id,
-      upgraded: false,
-      rarity,
-      price: getShopCardPriceByRarity(rarity),
-    });
-  }
-  return offers;
+  return buildShopCardOffersSystem({ state, TEMPLATES, PROBABILITY_CONFIG, SHOP_CONFIG });
 }
 
 function buildShopRelicOffers() {
-  const owned = new Set((state.relics || []).map((r) => r.id));
-  const candidateIds = (state.runRelicPoolIds || []).filter((id) => !owned.has(id) && !!RELIC_DEFS[id]);
-  const byRarity = {
-    common: candidateIds.filter((id) => (RELIC_DEFS[id]?.rarity ?? 'common') === 'common'),
-    uncommon: candidateIds.filter((id) => (RELIC_DEFS[id]?.rarity ?? 'common') === 'uncommon'),
-    rare: candidateIds.filter((id) => (RELIC_DEFS[id]?.rarity ?? 'common') === 'rare'),
-  };
-  const offers = [];
-  const used = new Set();
-  const weights = PROBABILITY_CONFIG.shop.relicRarityWeights;
-  const count = Number(SHOP_CONFIG.inventory.relicOfferCount ?? 3);
-  for (let i = 0; i < count; i += 1) {
-    let pickedId = null;
-    for (let tries = 0; tries < 6 && !pickedId; tries += 1) {
-      const rarity = pickRarityByWeights(weights);
-      const candidates = (byRarity[rarity] || []).filter((id) => !used.has(id));
-      if (candidates.length > 0) {
-        pickedId = candidates[Math.floor(Math.random() * candidates.length)];
-      }
-    }
-    if (!pickedId) {
-      const fallback = candidateIds.filter((id) => !used.has(id));
-      if (fallback.length > 0) pickedId = fallback[Math.floor(Math.random() * fallback.length)];
-    }
-    if (!pickedId) break;
-    used.add(pickedId);
-    const rarity = RELIC_DEFS[pickedId]?.rarity ?? 'common';
-    offers.push({
-      relicId: pickedId,
-      rarity,
-      price: getShopRelicPriceByRarity(rarity),
-    });
-  }
-  return offers;
+  return buildShopRelicOffersSystem({ state, RELIC_DEFS, PROBABILITY_CONFIG, SHOP_CONFIG });
 }
 
 function getShopServiceCost(kind) {
-  const base = kind === 'upgrade' ? SHOP_CONFIG.services.upgradeBaseCost : SHOP_CONFIG.services.purgeBaseCost;
-  const usage = Number(state.shopServiceUsage?.[kind] ?? 0);
-  const step = Number(SHOP_CONFIG.services.costIncreasePerUse ?? 25);
-  return Number(base) + usage * step;
+  return getShopServiceCostSystem({ kind, state, SHOP_CONFIG });
 }
 
-function closeShopOverlay(force = false) {
-  if (state.inShop && !force) return;
-  state.inShop = false;
-  if (els.selectionFrameActions) els.selectionFrameActions.innerHTML = '';
-  if (els.selectionFramePicker) els.selectionFramePicker.hidden = true;
-  if (els.selectionFramePickerGrid) els.selectionFramePickerGrid.innerHTML = '';
-  hideCampUpgradePreview();
-}
-
-function leaveShopToNextNode() {
-  closeShopOverlay(true);
-  state.nextEncounterFloor = Math.min(MAP_FLOOR_COUNT, state.nextEncounterFloor + 1);
-  startNextEncounter();
-}
-
-function openShopCardPicker() {
-  if (!els.selectionFramePicker || !els.selectionFramePickerGrid || !els.selectionFramePickerTitle) return;
-  els.selectionFramePicker.hidden = false;
-  els.selectionFramePickerTitle.textContent = '商店：卡牌';
-  els.selectionFramePickerGrid.innerHTML = '';
-  if (!state.shopCardOffers.length) {
-    const empty = document.createElement('div');
-    empty.className = 'collection-hint';
-    empty.textContent = '卡牌已售罄。';
-    els.selectionFramePickerGrid.appendChild(empty);
-    return;
-  }
-  state.shopCardOffers.forEach((offer) => {
-    const runCard = {
-      uid: `${offer.templateId}-shop-preview`,
-      templateId: offer.templateId,
-      upgraded: !!offer.upgraded,
-    };
-    const card = instantiateRunDeckCard(runCard);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = buildCardClassName(card);
-    btn.innerHTML = renderCardFaceHtml(card);
-    btn.title = `购买：${offer.price} 金币`;
-    btn.disabled = state.coins < offer.price;
-    btn.addEventListener('click', () => {
-      if (state.coins < offer.price) {
-        log(`金币不足：购买「${card.name}」需要 ${offer.price}。`);
-        return;
-      }
-      state.coins -= offer.price;
-      state.runDeck.push({
-        uid: `${offer.templateId}-run-${Math.random().toString(36).slice(2, 10)}`,
-        templateId: offer.templateId,
-        upgraded: !!offer.upgraded,
-      });
-      state.shopCardOffers = state.shopCardOffers.filter((x) => x !== offer);
-      log(`商店：花费 ${offer.price} 金币，购买了「${card.name}」。`);
-      openShopCardPicker();
-      refreshUI();
-    });
-    const wrapper = document.createElement('div');
-    wrapper.className = 'collection-card-wrap';
-    wrapper.appendChild(btn);
-    const tag = document.createElement('div');
-    tag.className = 'collection-hint';
-    tag.textContent = `${offer.price} 金币`;
-    wrapper.appendChild(tag);
-    els.selectionFramePickerGrid.appendChild(wrapper);
-  });
-}
-
-function openShopRelicPicker() {
-  if (!els.selectionFramePicker || !els.selectionFramePickerGrid || !els.selectionFramePickerTitle) return;
-  els.selectionFramePicker.hidden = false;
-  els.selectionFramePickerTitle.textContent = '商店：遗物';
-  els.selectionFramePickerGrid.innerHTML = '';
-  if (!state.shopRelicOffers.length) {
-    const empty = document.createElement('div');
-    empty.className = 'collection-hint';
-    empty.textContent = '遗物已售罄。';
-    els.selectionFramePickerGrid.appendChild(empty);
-    return;
-  }
-  state.shopRelicOffers.forEach((offer) => {
-    const relic = RELIC_DEFS[offer.relicId];
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn';
-    btn.disabled = state.coins < offer.price;
-    btn.textContent = `${relic?.icon ?? '◆'} ${relic?.name ?? offer.relicId}（${offer.price} 金币）`;
-    btn.title = relic?.desc ?? '';
-    btn.addEventListener('click', () => {
-      if (state.coins < offer.price) {
-        log(`金币不足：购买遗物需要 ${offer.price}。`);
-        return;
-      }
-      const before = state.relics.length;
-      state.coins -= offer.price;
-      addRelicById(offer.relicId);
-      state.shopRelicOffers = state.shopRelicOffers.filter((x) => x !== offer);
-      state.runRelicPoolIds = state.runRelicPoolIds.filter((id) => id !== offer.relicId);
-      if (state.relics.length > before) {
-        log(`商店：花费 ${offer.price} 金币，购买了遗物「${relic?.name ?? offer.relicId}」。`);
-      }
-      openShopRelicPicker();
-      refreshUI();
-    });
-    els.selectionFramePickerGrid.appendChild(btn);
-  });
-}
-
-function openShopServicePicker(mode) {
-  if (!els.selectionFramePicker || !els.selectionFramePickerGrid || !els.selectionFramePickerTitle) return;
-  const cost = getShopServiceCost(mode);
-  if (state.coins < cost) {
-    log(`金币不足：${mode === 'upgrade' ? '升级' : '删除'}服务需要 ${cost}。`);
-    return;
-  }
-  els.selectionFramePicker.hidden = false;
-  els.selectionFramePickerGrid.innerHTML = '';
-  els.selectionFramePickerTitle.textContent = mode === 'upgrade'
-    ? `商店服务：升级一张牌（${cost} 金币）`
-    : `商店服务：删除一张牌（${cost} 金币）`;
-  let candidateCount = 0;
-  state.runDeck.forEach((runCard) => {
-    if (mode === 'upgrade' && runCard.upgraded) return;
-    candidateCount += 1;
-    const card = instantiateRunDeckCard(runCard);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = buildCardClassName(card);
-    btn.innerHTML = renderCardFaceHtml(card);
-    btn.addEventListener('click', () => {
-      if (state.coins < cost) {
-        log(`金币不足：${mode === 'upgrade' ? '升级' : '删除'}服务需要 ${cost}。`);
-        return;
-      }
-      state.coins -= cost;
-      if (mode === 'upgrade') {
-        runCard.upgraded = true;
-        log(`商店：花费 ${cost} 金币，升级了「${TEMPLATES[runCard.templateId].name}」。`);
-      } else {
-        state.runDeck = state.runDeck.filter((c) => c.uid !== runCard.uid);
-        log(`商店：花费 ${cost} 金币，删除了「${TEMPLATES[runCard.templateId].name}」。`);
-      }
-      state.shopServiceUsage[mode] = Number(state.shopServiceUsage?.[mode] ?? 0) + 1;
-      if (els.selectionFramePicker) els.selectionFramePicker.hidden = true;
-      if (els.selectionFramePickerGrid) els.selectionFramePickerGrid.innerHTML = '';
-      openShopOverlay();
-      refreshUI();
-    });
-    if (mode === 'upgrade') {
-      btn.addEventListener('mouseenter', () => showCampUpgradePreview(runCard));
-      btn.addEventListener('mouseleave', () => hideCampUpgradePreview());
-    }
-    els.selectionFramePickerGrid.appendChild(btn);
-  });
-  if (candidateCount <= 0) {
-    log(mode === 'upgrade' ? '商店：没有可升级的牌。' : '商店：没有可删除的牌。');
-    if (els.selectionFramePicker) els.selectionFramePicker.hidden = true;
-  }
-}
-
-function openShopOverlay() {
-  state.inShop = true;
-  if (!Array.isArray(state.shopCardOffers) || state.shopCardOffers.length === 0) {
-    state.shopCardOffers = buildShopCardOffers();
-  }
-  if (!Array.isArray(state.shopRelicOffers) || state.shopRelicOffers.length === 0) {
-    state.shopRelicOffers = buildShopRelicOffers();
-  }
-  if (els.selectionFrameTitle) els.selectionFrameTitle.textContent = '商店 🛒';
-  if (els.selectionFrameHint) {
-    els.selectionFrameHint.textContent = `金币：${state.coins}。可购买卡牌/遗物，或使用付费服务。`;
-  }
-  if (els.selectionFrameActions) {
-    els.selectionFrameActions.innerHTML = '';
-    const mkBtn = (text, cls, onClick) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = cls;
-      b.textContent = text;
-      b.addEventListener('click', onClick);
-      els.selectionFrameActions.appendChild(b);
-    };
-    mkBtn(`购买卡牌（剩余 ${state.shopCardOffers.length}）`, 'btn', () => openShopCardPicker());
-    mkBtn(`购买遗物（剩余 ${state.shopRelicOffers.length}）`, 'btn', () => openShopRelicPicker());
-    mkBtn(`升级服务（${getShopServiceCost('upgrade')} 金币）`, 'btn', () => openShopServicePicker('upgrade'));
-    mkBtn(`删除服务（${getShopServiceCost('purge')} 金币）`, 'btn', () => openShopServicePicker('purge'));
-    mkBtn('离开商店', 'btn primary', () => leaveShopToNextNode());
-  }
-  if (els.selectionFramePicker) els.selectionFramePicker.hidden = true;
-  if (els.selectionFramePickerGrid) els.selectionFramePickerGrid.innerHTML = '';
-  if (els.selectionFrame) els.selectionFrame.hidden = false;
-  hideCampUpgradePreview();
-}
+const { openShopOverlay, closeShopOverlay, leaveShopToNextNode } = createShopUI({
+  state,
+  els,
+  SHOP_CONFIG,
+  MAP_FLOOR_COUNT,
+  buildShopCardOffers,
+  buildShopRelicOffers,
+  getShopServiceCost,
+  instantiateRunDeckCard,
+  buildCardClassName,
+  renderCardFaceHtml,
+  RELIC_DEFS,
+  TEMPLATES,
+  addRelicById,
+  hideCampUpgradePreview,
+  showCampUpgradePreview,
+  startNextEncounter: () => startNextEncounter(),
+  refreshUI,
+  log,
+});
 
 /**
  * @param {'upgrade' | 'purge'} mode
@@ -1585,6 +1568,38 @@ function closeDiscardOverlay(force = false) {
   if (els.discardGrid) els.discardGrid.innerHTML = '';
 }
 
+function openHandCardPickerOverlay({
+  hintText,
+  candidateIndexes,
+  onPick,
+  titleText = '选择手牌',
+}) {
+  if (!els.discardOverlay || !els.discardGrid || !els.discardHint) return false;
+  const candidates = Array.isArray(candidateIndexes) ? candidateIndexes.filter((i) => Number.isInteger(i) && i >= 0 && i < state.hand.length) : [];
+  if (candidates.length <= 0) return false;
+  const titleEl = document.getElementById('discard-title');
+  if (titleEl) titleEl.textContent = titleText;
+  state.awaitingHandDiscard = true;
+  els.discardGrid.innerHTML = '';
+  els.discardHint.textContent = hintText;
+  candidates.forEach((idx) => {
+    const card = state.hand[idx];
+    if (!card) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = buildCardClassName(card);
+    btn.innerHTML = renderCardFaceHtml(card);
+    btn.addEventListener('click', () => {
+      closeDiscardOverlay(true);
+      if (typeof onPick === 'function') onPick(idx, card);
+      refreshUI();
+    });
+    els.discardGrid.appendChild(btn);
+  });
+  els.discardOverlay.hidden = false;
+  return true;
+}
+
 function pickRandomEventId() {
   return pickRandomEventIdSystem({
     normalPool: EVENT_POOLS.normal,
@@ -1641,7 +1656,7 @@ function openCharacterSelectOverlay() {
       applyCharacterSelection(CHARACTER_IDS.WARRIOR);
       refreshUI();
     });
-    mkBtn('🟩 自然法师（开发中）', '', () => {
+    mkBtn('🟩 自然法师', '', () => {
       applyCharacterSelection(CHARACTER_IDS.NATURE_MAGE);
       refreshUI();
     });
@@ -1670,6 +1685,7 @@ function applyCharacterSelection(characterId) {
     templateIds: ALL_TEMPLATE_IDS,
     excludedTemplateIds: def.starterDeck,
     templates: TEMPLATES,
+    selectedCharacterId: characterId,
   });
   closeCharacterSelectOverlay(true);
   log(`已选择角色：${def.name}。`);
@@ -1781,6 +1797,8 @@ function openCardRewardOverlay(sourceType) {
 function openDiscardOverlay(count) {
   if (!els.discardOverlay || !els.discardGrid || !els.discardHint) return;
   if (state.hand.length <= 0 || count <= 0) return;
+  const titleEl = document.getElementById('discard-title');
+  if (titleEl) titleEl.textContent = '选择弃牌';
   state.awaitingHandDiscard = true;
   els.discardGrid.innerHTML = '';
   els.discardHint.textContent = `请选择 ${count} 张手牌弃置。`;
@@ -1948,7 +1966,10 @@ function damageEnemy(amount, opts = {}) {
     if (dealt <= 0) return;
     state.appleBorerUnitsHp[target] = Math.max(0, state.appleBorerUnitsHp[target] - dealt);
     const left = state.appleBorerUnitsHp[target];
-    log(`蛀虫 ${target + 1} 受到 ${dealt} 点有效伤害，剩余 ${left}/30。`);
+    const isGoblin = state.activeEnemyId === 'goblinGang';
+    const maxHp = Math.max(1, Number(state.appleBorerUnitsMaxHp?.[target] ?? 30));
+    const label = isGoblin ? `地精 ${target + 1}` : `蛀虫 ${target + 1}`;
+    log(`${label} 受到 ${dealt} 点有效伤害，剩余 ${left}/${maxHp}。`);
     const nodes = els.enemyHitWrap ? els.enemyHitWrap.querySelectorAll('.enemy-unit') : [];
     if (nodes[target]) {
       nodes[target].classList.remove('enemy-unit--hit');
@@ -1967,7 +1988,7 @@ function damageEnemy(amount, opts = {}) {
         log(`诅咒「疯癫」触发：你同时受到 ${lost} 点伤害。`);
       }
     }
-    state.enemyHp = state.appleBorerUnitsHp[0] + state.appleBorerUnitsHp[1];
+    state.enemyHp = (state.appleBorerUnitsHp || []).reduce((a, b) => a + Math.max(0, Number(b || 0)), 0);
     refreshUI();
     return;
   }
@@ -2073,7 +2094,7 @@ function damagePlayer(amount, opts = {}) {
       const target = getAppleBorerTargetIndex(opts?.enemyUnitIndex ?? null);
       if (target !== null) {
         state.appleBorerUnitsHp[target] = Math.max(0, state.appleBorerUnitsHp[target] - reflectedTotal);
-        state.enemyHp = state.appleBorerUnitsHp[0] + state.appleBorerUnitsHp[1];
+        state.enemyHp = (state.appleBorerUnitsHp || []).reduce((a, b) => a + Math.max(0, Number(b || 0)), 0);
       }
     } else {
       state.enemyHp = Math.max(0, state.enemyHp - reflectedTotal);
@@ -2147,6 +2168,20 @@ function enterVictory() {
     state.coins += gain;
     log(`战斗胜利：获得 ${gain} 金币。`);
   }
+  const bonusCoins = Math.max(0, Number(state.battleEndBonusCoins ?? 0));
+  if (bonusCoins > 0) {
+    state.coins += bonusCoins;
+    log(`能力结算：额外获得 ${bonusCoins} 金币。`);
+  }
+  const healBonus = Math.max(0, Number(state.battleEndHealBonus ?? 0));
+  if (healBonus > 0) {
+    const before = state.playerHp;
+    state.playerHp = Math.min(state.playerMaxHp, state.playerHp + healBonus);
+    const healed = state.playerHp - before;
+    if (healed > 0) log(`能力结算：恢复 ${healed} 点生命。`);
+  }
+  state.battleEndBonusCoins = 0;
+  state.battleEndHealBonus = 0;
   state.eventBattleTag = null;
   state.chestMimicEscaped = false;
   state.chestMimicStolenCoins = 0;
@@ -2276,55 +2311,6 @@ function executeEnemyTurn() {
   });
 }
 
-function reshuffleDiscardIntoDrawIfNeeded() {
-  return reshuffleDiscardIntoDrawIfNeededSystem({
-    state,
-    shuffleFn: shuffle,
-    log,
-    onCardShuffledIntoDraw: (card) => {
-      const dmg = Number(card?.onShuffleIntoDrawSelfDamage ?? 0);
-      if (dmg > 0) {
-        const lost = losePlayerHp(dmg);
-        log(`「${card.name}」被洗入抽牌堆：你受到 ${lost} 点伤害。`);
-      }
-    },
-  });
-}
-
-/**
- * @returns {boolean}
- */
-function drawOne() {
-  const ok = drawOneSystem({
-    state,
-    shuffleFn: shuffle,
-    log,
-    onCardShuffledIntoDraw: (card) => {
-      const dmg = Number(card?.onShuffleIntoDrawSelfDamage ?? 0);
-      if (dmg > 0) {
-        const lost = losePlayerHp(dmg);
-        log(`「${card.name}」被洗入抽牌堆：你受到 ${lost} 点伤害。`);
-      }
-    },
-  });
-  if (!ok || state.hand.length <= 0) return ok;
-  const drawn = state.hand[state.hand.length - 1];
-  resolveOnDrawCardEffectsSystem({
-    state,
-    card: drawn,
-    log,
-    applyPlayerDebuff,
-    damagePlayerOutOfCombatLike: (amount) => {
-      if (state.phase !== 'playing') return 0;
-      const before = state.playerHp;
-      state.playerHp = Math.max(0, state.playerHp - Math.max(0, Math.floor(amount)));
-      if (state.playerHp <= 0) enterDefeat();
-      return before - state.playerHp;
-    },
-  });
-  return ok;
-}
-
 /**
  * @param {number} n
  */
@@ -2342,32 +2328,6 @@ function drawCards(n) {
       }
     },
   });
-}
-
-/**
- * 回合开始：能量恢复至上限，抽固定张数。
- */
-function onTurnBegin() {
-  if (state.pendingPlayerWeakOnNextTurn > 0) {
-    const gained = applyPlayerDebuff('weak', state.pendingPlayerWeakOnNextTurn, '困意');
-    if (gained > 0) log(`困意发作：你获得 ${gained} 层虚弱。`);
-    state.pendingPlayerWeakOnNextTurn = 0;
-  }
-  state.enemyDamageTakenThisTurn = 0;
-  state.lihuabirdThresholdTriggeredThisTurn = false;
-  state.playedAttackThisTurn = false;
-  state.playedCardsThisTurn = 0;
-  state.relicEnlightenmentTriggeredThisTurn = false;
-  const result = onTurnBeginSystem({
-    state,
-    DEBUG_ENERGY,
-    DRAW_PER_TURN,
-    INITIAL_ENERGY_MAX,
-    drawCardsFn: drawCards,
-    log,
-  });
-  applyTurnStartRelics();
-  return result;
 }
 
 function applyBattleStartRelics() {
@@ -2393,52 +2353,60 @@ function applyTurnStartRelics() {
   return applyTurnStartRelicsSystem({ state, logFn: log });
 }
 
-/**
- * 将剩余手牌全部弃入弃牌堆（保持从左到右顺序依次入堆）。
- */
-function discardEntireHand() {
-  return discardEntireHandSystem({
+const turnFlow = createTurnFlowSystem({
+  state,
+  els,
+  DEBUG_ENERGY,
+  DRAW_PER_TURN,
+  MAX_ENERGY_CAP,
+  MAX_SEEDS_PER_TURN,
+  drawCardFlyDurationMs: DRAW_CARD_FLY_DURATION_MS,
+  drawCardIntervalMs: DRAW_CARD_INTERVAL_MS,
+  discardCardFlyDurationMs: DISCARD_CARD_FLY_DURATION_MS,
+  discardCardIntervalMs: DISCARD_CARD_INTERVAL_MS,
+  reshuffleDiscardIntoDrawIfNeeded: () => reshuffleDiscardIntoDrawIfNeededSystem({
     state,
+    shuffleFn: shuffle,
     log,
-    onCardStayedInHandAtTurnEnd: (card) => {
-      const effects = Array.isArray(card?.onTurnEndInHandEffects) ? card.onTurnEndInHandEffects : [];
-      effects.forEach((eff) => {
-        if (eff?.type !== 'lihuabirdFarewell') return;
-        applyPlayerDebuff('weak', 1, '离去的花');
-        applyPlayerDebuff('vulnerable', 1, '离去的花');
-        if (state.activeEnemyId === 'lihuabird' && state.phase === 'playing') {
-          state.enemyStrength += 2;
-        }
-        log('「离去的花」未在本回合打出：你获得 1 层虚弱与 1 层易伤，离花鸟获得 2 点力量。');
-      });
-      if (card?.templateId === 'drowsy') {
-        state.pendingPlayerWeakOnNextTurn += 1;
-        log('「困意」未在本回合打出：下回合开始时你将获得 1 层虚弱。');
+    onCardShuffledIntoDraw: (card) => {
+      const dmg = Number(card?.onShuffleIntoDrawSelfDamage ?? 0);
+      if (dmg > 0) {
+        const lost = losePlayerHp(dmg);
+        log(`「${card.name}」被洗入抽牌堆：你受到 ${lost} 点伤害。`);
       }
     },
-  });
+  }),
+  resolveOnDrawCardEffects: ({ card, damagePlayerOutOfCombatLike }) => resolveOnDrawCardEffectsSystem({
+    state,
+    card,
+    log,
+    applyPlayerDebuff,
+    damagePlayerOutOfCombatLike,
+  }),
+  applyPlayerDebuff,
+  losePlayerHp,
+  enterDefeat,
+  applyTurnStartRelics,
+  applyEndTurnRelicsAfterPlayer,
+  applyEndTurnRelicsBeforeEnemy,
+  executeEnemyTurn,
+  resolveChestMimicEscape,
+  tickPlayerDebuffsEndOfPlayerTurn,
+  lockUiForAnimation,
+  unlockUiForAnimation,
+  refreshUI,
+  log,
+  spawnFlyingCard,
+  buildHandInsertRect,
+  sleepMs: sleepMsSystem,
+});
+
+function onTurnBegin() {
+  return turnFlow.onTurnBeginFlow();
 }
 
-function endTurn() {
-  if (state.phase !== 'playing' || state.awaitingHandDiscard) return;
-  // 玩家回合结束时先递减既有层数；本次回合结束新施加的 debuff 不会被立刻扣掉。
-  tickPlayerDebuffsEndOfPlayerTurn();
-  discardEntireHand();
-  applyEndTurnRelicsAfterPlayer();
-  applyEndTurnRelicsBeforeEnemy();
-  executeEnemyTurn();
-  if (state.phase === 'playing' && state.activeEnemyId === 'chestMimic' && state.chestMimicEscaped) {
-    resolveChestMimicEscape();
-    refreshUI();
-    return;
-  }
-  if (state.phase !== 'playing') {
-    refreshUI();
-    return;
-  }
-  state.turn += 1;
-  onTurnBegin();
-  refreshUI();
+async function endTurn() {
+  return turnFlow.endTurnFlow();
 }
 
 /**
@@ -2484,6 +2452,11 @@ function payArcaneKindling(handIndex) {
   return payArcaneKindlingSystem({
     state,
     playHandIndex: handIndex,
+    chooseFuelIndex: () => {
+      const picked = pendingArcaneFuelIndex;
+      pendingArcaneFuelIndex = null;
+      return picked;
+    },
     log,
   });
 }
@@ -2495,7 +2468,50 @@ function payArcaneKindling(handIndex) {
  * @returns {boolean} 是否成功打出
  */
 function playFromHand(handIndex, targetIndex = null, viaDrag = false) {
-  return playFromHandSystem({
+  const raw = state.hand[handIndex];
+  const effective = raw ? getEffectiveCardInHand(raw) : null;
+  if (!effective) return false;
+  if (!effective.arcaneKindlingRequireFuel) pendingArcaneFuelIndex = null;
+
+  if (effective.arcaneKindlingRequireFuel && pendingArcaneFuelIndex === null) {
+    const candidates = collectArcaneKindlingFuelIndexesSystem({
+      hand: state.hand,
+      skipHandIndex: handIndex,
+    });
+    const opened = openHandCardPickerOverlay({
+      titleText: '选择薪柴',
+      hintText: `请选择 1 张“虚无/状态/诅咒”手牌，作为「${effective.name}」的奥术薪柴代价。`,
+      candidateIndexes: candidates,
+      onPick: (idx) => {
+        pendingArcaneFuelIndex = idx;
+        playFromHand(handIndex, targetIndex, viaDrag);
+      },
+    });
+    if (!opened) {
+      log(`无法打出「${effective.name}」：奥术薪柴需要先消耗一张“虚无/状态/诅咒”手牌。`);
+    }
+    return false;
+  }
+
+  if (effective.templateId === 'tolerance' && !pendingToleranceTransformUid) {
+    const candidates = state.hand
+      .map((_, idx) => idx)
+      .filter((idx) => idx !== handIndex);
+    if (candidates.length > 0) {
+      openHandCardPickerOverlay({
+        titleText: '选择转化目标',
+        hintText: '请选择 1 张手牌，打出「包容」后会将其转化为「种子」。',
+        candidateIndexes: candidates,
+        onPick: (_idx, pickedCard) => {
+          pendingToleranceTransformUid = pickedCard?.uid ?? null;
+          playFromHand(handIndex, targetIndex, viaDrag);
+        },
+      });
+      return false;
+    }
+  }
+
+  const ok = playFromHandSystem({
     state,
     handIndex,
     targetIndex,
@@ -2505,7 +2521,13 @@ function playFromHand(handIndex, targetIndex = null, viaDrag = false) {
     canPlayUnderDecisiveBattle,
     canPayArcaneKindling,
     payArcaneKindling,
-    normalizeCardBeforePlay: (card) => getEffectiveCardInHand(card),
+    normalizeCardBeforePlay: (card) => {
+      const normalized = getEffectiveCardInHand(card);
+      if (normalized?.templateId === 'tolerance' && pendingToleranceTransformUid) {
+        return { ...normalized, transformTargetUid: pendingToleranceTransformUid };
+      }
+      return normalized;
+    },
     losePlayerHp,
     onAfterPayCost: ({ cost }) => {
       const refund = Number((state.relics || []).reduce(
@@ -2514,7 +2536,7 @@ function playFromHand(handIndex, targetIndex = null, viaDrag = false) {
       ));
       if (refund > 0 && cost > 1 && !state.relicEnlightenmentTriggeredThisTurn) {
         state.relicEnlightenmentTriggeredThisTurn = true;
-        state.energy += refund;
+        state.energy = Math.min(MAX_ENERGY_CAP, Number(state.energy ?? 0) + refund);
         log(`遗物「开悟」生效：恢复 ${refund} 点能量。`);
       }
     },
@@ -2532,14 +2554,21 @@ function playFromHand(handIndex, targetIndex = null, viaDrag = false) {
         isAppleBorerEncounter,
         getAppleBorerTargetIndex,
         DEFEND_BASE_BLOCK,
+        FRAGILE_CARD_BLOCK_MULT,
         drawCards,
+        addCardToPlayerHand,
+        createCardByTemplateId,
         openDiscardOverlay,
         shouldAutoExhaustOnDiscard: shouldAutoExhaustOnDiscardSystem,
         losePlayerHp,
+        MAX_SEEDS_PER_TURN,
+        MAX_ENERGY_CAP,
         log,
       }),
     log,
   });
+  pendingToleranceTransformUid = null;
+  return ok;
 }
 
 function renderHand() {
@@ -2549,7 +2578,8 @@ function renderHand() {
     const effectiveCard = getEffectiveCardInHand(card);
     const affordable = state.debugMode || state.energy >= effectiveCard.cost;
     const allowedByRule = canPlayUnderDecisiveBattle(effectiveCard);
-    const playable = canAct && affordable && allowedByRule;
+    const playableByCard = !effectiveCard.cannotPlay;
+    const playable = canAct && affordable && allowedByRule && playableByCard;
     let costClass = 'card-cost';
     if (!affordable) costClass += ' unaffordable';
     else if (!allowedByRule) costClass += ' rule-locked';
@@ -2557,6 +2587,7 @@ function renderHand() {
     btn.type = 'button';
     btn.className = buildCardClassName(effectiveCard);
     btn.disabled = !playable;
+    if (!playableByCard) btn.title = '该牌无法被直接打出';
     if (playable) {
       btn.draggable = true;
       btn.addEventListener('dragstart', (e) => beginCardDrag(index, e));
@@ -2565,7 +2596,7 @@ function renderHand() {
     btn.innerHTML = renderCardFaceHtml(effectiveCard, { costClass });
     btn.addEventListener('click', () => {
       if (isAppleBorerEncounter() && effectiveCard.kind === 'attack') {
-        log(`「${effectiveCard.name}」需要拖拽到目标蛀虫上才能打出。`);
+        log(`「${effectiveCard.name}」需要拖拽到目标单位上才能打出。`);
         return;
       }
       playFromHand(index);
@@ -2594,7 +2625,7 @@ function makeBuffChip(icon, title, num, cls) {
 function renderEnemyIntent() {
   const el = els.enemyIntent;
   if (!el) return;
-  if (state.phase !== 'playing') {
+  if (state.phase !== 'playing' || isAppleBorerEncounter()) {
     el.innerHTML = '';
     return;
   }
@@ -2628,6 +2659,7 @@ function syncEnergyAfterDebugToggle() {
     state,
     DEBUG_ENERGY,
     INITIAL_ENERGY_MAX,
+    MAX_ENERGY_CAP,
   });
 }
 
@@ -2757,6 +2789,13 @@ function refreshUI() {
     els.energyDisplay.textContent = String(state.energy);
     els.energyMaxDisplay.textContent = String(state.energyMax);
   }
+  renderEnergyOrbsUI();
+  if (els.energyOrbs && !els.energyOrbs.dataset.tooltipBound) {
+    bindHoverTooltip(els.energyOrbs, () =>
+      state.debugMode ? '能量：∞（DEBUG）' : `能量：${state.energy}/${state.energyMax}`,
+    );
+    els.energyOrbs.dataset.tooltipBound = '1';
+  }
   if (els.btnDebugToggle) {
     els.btnDebugToggle.setAttribute('aria-pressed', state.debugMode ? 'true' : 'false');
     els.btnDebugToggle.classList.toggle('debug-fab--on', state.debugMode);
@@ -2809,7 +2848,7 @@ function refreshUI() {
   if (els.drawCount) els.drawCount.textContent = String(state.drawPile.length);
   if (els.discardCount) els.discardCount.textContent = String(state.discardPile.length);
   if (els.exhaustCount) els.exhaustCount.textContent = String(state.exhaustPile.length);
-  if (els.btnEndTurn) els.btnEndTurn.disabled = !playing;
+  if (els.btnEndTurn) els.btnEndTurn.disabled = !playing || uiAnimationLockCount > 0;
   if (els.btnViewDraw) els.btnViewDraw.disabled = !playing;
   if (els.btnViewDiscard) els.btnViewDiscard.disabled = !playing;
   if (els.btnViewExhaust) els.btnViewExhaust.disabled = !playing;
@@ -2846,16 +2885,23 @@ function startBattleCore(resetPlayerHp, options = {}) {
   state.battleExitNextEncounterFloorOverride = null;
   state.chestMimicEscaped = false;
   state.chestMimicStolenCoins = 0;
+  state.battleEndBonusCoins = 0;
+  state.battleEndHealBonus = 0;
   state.battleFloor = state.nextEncounterFloor;
   const forceNormalEnemy = !!options.forceNormalEnemy;
   state.inEliteBattle = floorType === 'elite' && !forceNormalEnemy;
-  if (floorType === 'boss') {
-    state.activeEnemyId = pickBossEnemyId() || 'diablo';
-  } else if (state.inEliteBattle) {
-    state.activeEnemyId = pickEliteEnemyId() || pickNormalEnemyId();
-  } else {
-    state.activeEnemyId = pickNormalEnemyId();
-  }
+  const forcedId = state.debugForcedEnemyByFloor?.[state.nextEncounterFloor];
+  const pickByFloor = () => {
+    if (floorType === 'boss') return pickBossEnemyId() || 'diablo';
+    if (state.inEliteBattle) return pickEliteEnemyId() || pickNormalEnemyId();
+    return pickNormalEnemyId();
+  };
+  const allowedPool = floorType === 'boss'
+    ? BOSS_ENEMY_IDS
+    : state.inEliteBattle
+      ? ELITE_ENEMY_IDS
+      : NORMAL_ENEMY_IDS;
+  state.activeEnemyId = forcedId && allowedPool.includes(forcedId) ? forcedId : pickByFloor();
   state.enemyDamageTakenThisTurn = 0;
   state.lihuabirdThresholdTriggeredThisTurn = false;
   state.lihuabirdPendingHeal = 0;
@@ -2869,6 +2915,7 @@ function startBattleCore(resetPlayerHp, options = {}) {
     resetPlayerHp,
     DEBUG_ENERGY,
     INITIAL_ENERGY_MAX,
+    MAX_ENERGY_CAP,
     PLAYER_MAX_HP,
     shuffleFn: shuffle,
     instantiateRunDeckCard,
@@ -2893,6 +2940,8 @@ function startBattleCore(resetPlayerHp, options = {}) {
   }
   if (state.activeEnemyId === 'appleBorerPair') {
     log('遭遇：苹果蛀虫 ×2（每只 30 生命）。攻击牌请拖拽到目标蛀虫上。');
+  } else if (state.activeEnemyId === 'goblinGang') {
+    log('遭遇：小地精们（3 个独立单位）。攻击牌请拖拽到目标地精上。');
   } else if (state.inEliteBattle) {
     log(`遭遇：精英「${def.name}」（${def.maxHp} 生命）。`);
   } else {
@@ -2933,6 +2982,7 @@ function startBattleAgainstEnemy(enemyId, resetPlayerHp, battleFloorIndex, exitN
     resetPlayerHp,
     DEBUG_ENERGY,
     INITIAL_ENERGY_MAX,
+    MAX_ENERGY_CAP,
     PLAYER_MAX_HP,
     shuffleFn: shuffle,
     instantiateRunDeckCard,

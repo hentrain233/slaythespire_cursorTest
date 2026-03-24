@@ -4,7 +4,7 @@
  */
 
 export function isAppleBorerEncounterSystem({ state }) {
-  return state.activeEnemyId === 'appleBorerPair';
+  return state.activeEnemyId === 'appleBorerPair' || state.activeEnemyId === 'goblinGang';
 }
 
 export function anyAppleBorerAliveSystem({ state }) {
@@ -15,7 +15,15 @@ export function pickNormalEnemyIdSystem({ ENEMY_IDS, state }) {
   const seen = state.seenNormalEnemyIds || [];
   const unseen = ENEMY_IDS.filter((id) => !seen.includes(id));
   const pool = unseen.length > 0 ? unseen : ENEMY_IDS;
-  const id = pool[Math.floor(Math.random() * pool.length)];
+  let id = pool[Math.floor(Math.random() * pool.length)];
+  // Increase early-run visibility of the new goblin encounter.
+  if (
+    unseen.includes('goblinGang')
+    && Number(state.nextEncounterFloor ?? 0) <= 3
+    && Math.random() < 0.45
+  ) {
+    id = 'goblinGang';
+  }
   if (!seen.includes(id)) seen.push(id);
   state.seenNormalEnemyIds = seen;
   return id;
@@ -51,17 +59,59 @@ export function getAppleBorerTargetIndexSystem({ state, preferred = null }) {
   return alive[0].idx;
 }
 
-export function createAppleBorerActionBagSystem({ shuffleFn }) {
-  return shuffleFn(['debuff', 'attack', 'buff']);
+export function createAppleBorerActionBagSystem({ shuffleFn, actions }) {
+  const base = Array.isArray(actions) && actions.length > 0 ? actions.slice() : ['debuff', 'attack', 'buff'];
+  return shuffleFn(base);
 }
 
-export function resetAppleBorerStateSystem({ state, inBattle, shuffleFn }) {
-  const hp = inBattle ? [30, 30] : [0, 0];
-  state.appleBorerUnitsHp = hp;
-  state.appleBorerUnitsStrength = inBattle ? [0, 0] : [0, 0];
-  state.appleBorerUnitsWeakTurns = inBattle ? [0, 0] : [0, 0];
-  state.appleBorerUnitsVulnerableTurns = inBattle ? [0, 0] : [0, 0];
-  state.appleBorerUnitsActionBags = inBattle ? [createAppleBorerActionBagSystem({ shuffleFn }), createAppleBorerActionBagSystem({ shuffleFn })] : [[], []];
+export function resetAppleBorerStateSystem({ state, inBattle, shuffleFn, enemyId, def }) {
+  if (!inBattle) {
+    state.appleBorerUnitsHp = [0, 0];
+    state.appleBorerUnitsMaxHp = [0, 0];
+    state.appleBorerUnitsStrength = [0, 0];
+    state.appleBorerUnitsWeakTurns = [0, 0];
+    state.appleBorerUnitsVulnerableTurns = [0, 0];
+    state.appleBorerUnitsActionBags = [[], []];
+    state.appleBorerUnitKinds = [];
+    return;
+  }
+  if (enemyId === 'goblinGang') {
+    const cfg = def?.behavior || {};
+    const n = Math.max(3, Number(cfg.unitCount ?? 3));
+    const hpMin = Number(cfg.unitHpMin ?? 12);
+    const hpMax = Number(cfg.unitHpMax ?? 18);
+    const kinds = Array.isArray(cfg.unitKinds) && cfg.unitKinds.length >= 3
+      ? cfg.unitKinds.slice()
+      : ['trickster', 'taunter', 'mage'];
+    const picked = [kinds[Math.floor(Math.random() * kinds.length)], kinds[Math.floor(Math.random() * kinds.length)]];
+    const mustHave = kinds.filter((k) => !picked.includes(k));
+    if (mustHave.length > 0) picked.push(mustHave[Math.floor(Math.random() * mustHave.length)]);
+    while (picked.length < n) picked.push(kinds[Math.floor(Math.random() * kinds.length)]);
+    const unitHp = Array.from({ length: n }).map(() => hpMin + Math.floor(Math.random() * (hpMax - hpMin + 1)));
+    state.appleBorerUnitsHp = unitHp.slice();
+    state.appleBorerUnitsMaxHp = unitHp.slice();
+    state.appleBorerUnitsStrength = Array.from({ length: n }).map(() => 0);
+    state.appleBorerUnitsWeakTurns = Array.from({ length: n }).map(() => 0);
+    state.appleBorerUnitsVulnerableTurns = Array.from({ length: n }).map(() => 0);
+    state.appleBorerUnitsActionBags = Array.from({ length: n }).map(() => []);
+    state.appleBorerUnitKinds = picked.slice(0, n);
+    return;
+  }
+  const cfg = def?.behavior || {};
+  const n = Math.max(2, Number(cfg.unitCount ?? 2));
+  const singleHp = Number(cfg.unitHp ?? 30);
+  const hpMin = Number(cfg.unitHpMin ?? singleHp);
+  const hpMax = Number(cfg.unitHpMax ?? singleHp);
+  const hp = Array.from({ length: n }).map(() => hpMin + Math.floor(Math.random() * (hpMax - hpMin + 1)));
+  state.appleBorerUnitsHp = hp.slice();
+  state.appleBorerUnitsMaxHp = hp.slice();
+  state.appleBorerUnitsStrength = Array.from({ length: n }).map(() => 0);
+  state.appleBorerUnitsWeakTurns = Array.from({ length: n }).map(() => 0);
+  state.appleBorerUnitsVulnerableTurns = Array.from({ length: n }).map(() => 0);
+  state.appleBorerUnitsActionBags = Array.from({ length: n }).map(
+    () => createAppleBorerActionBagSystem({ shuffleFn, actions: cfg.actions }),
+  );
+  state.appleBorerUnitKinds = Array.from({ length: n }).map(() => 'appleBorer');
 }
 
 function tickEnemyDebuffsAfterEnemyTurnSystem({ state }) {
@@ -288,9 +338,9 @@ function gargoyleExecuteTurnSystem({ state, damagePlayer, log, behavior }) {
 }
 
 function chestMimicExecuteTurnSystem({ state, damagePlayer, log, behavior }) {
-  const step = state.enemyCycleStep % 2;
+  const step = state.enemyCycleStep % 3;
   const cfg = behavior.steps[step] || behavior.steps[0];
-  log(`── 宝箱怪 的行动（第 ${step + 1}/2 步）──`);
+  log(`── 宝箱怪 的行动（第 ${step + 1}/3 步）──`);
   if (cfg.type === 'gainBlock') {
     const gain = Number(cfg.block ?? 30);
     state.enemyBlock += gain;
@@ -306,7 +356,45 @@ function chestMimicExecuteTurnSystem({ state, damagePlayer, log, behavior }) {
   state.coins = Math.max(0, Number(state.coins ?? 0) - steal);
   state.chestMimicStolenCoins = Number(state.chestMimicStolenCoins ?? 0) + steal;
   log(`宝箱怪夺金：造成 ${lostHp} 点伤害，偷走 ${steal} 金币。`);
+  state.enemyCycleStep = 2;
+}
+
+function goblinGangExecuteTurnSystem({ state, damagePlayer, log, addCardToPlayerHand, applyPlayerDebuff, behavior }) {
+  const n = (state.appleBorerUnitsHp || []).length;
+  log('── 小地精们 的行动 ──');
+  for (let idx = 0; idx < n; idx += 1) {
+    if ((state.appleBorerUnitsHp[idx] ?? 0) <= 0) continue;
+    const kind = state.appleBorerUnitKinds?.[idx] || 'trickster';
+    const unitLabel = `地精 ${idx + 1}`;
+    if (kind === 'trickster') {
+      const base = Number(behavior?.trickster?.attackBase ?? 4);
+      const raw = base + Number(state.appleBorerUnitsStrength[idx] ?? 0);
+      damagePlayer(raw, { enemyUnitIndex: idx });
+      state.appleBorerUnitsStrength[idx] = Number(state.appleBorerUnitsStrength[idx] ?? 0) + Number(behavior?.trickster?.gainStrengthPerTurn ?? 1);
+      log(`${unitLabel}（调皮）造成 ${raw} 点伤害，并获得 1 点力量。`);
+      continue;
+    }
+    if (kind === 'taunter') {
+      if (typeof applyPlayerDebuff === 'function') {
+        applyPlayerDebuff('vulnerable', Number(behavior?.taunter?.applyVulnerable ?? 1), 'goblinTaunter');
+        applyPlayerDebuff('fragile', Number(behavior?.taunter?.applyFragile ?? 1), 'goblinTaunter');
+      }
+      log(`${unitLabel}（嘲讽）使你获得 1 层易伤与 1 层脆弱。`);
+      continue;
+    }
+    const cardId = String(behavior?.mage?.addHandCardTemplateId ?? 'magicExplosion');
+    addCardToPlayerHand(cardId);
+    log(`${unitLabel}（魔法）向你手牌塞入 1 张「魔法爆炸」。`);
+  }
+  for (let idx = 0; idx < n; idx += 1) {
+    if (state.appleBorerUnitsWeakTurns[idx] > 0) state.appleBorerUnitsWeakTurns[idx] -= 1;
+    if (state.appleBorerUnitsVulnerableTurns[idx] > 0) state.appleBorerUnitsVulnerableTurns[idx] -= 1;
+  }
+}
+
+function chestMimicEscapeStepSystem({ state, log }) {
   state.chestMimicEscaped = true;
+  state.enemyCycleStep = 0;
   log('宝箱怪趁乱逃走了！');
 }
 
@@ -322,35 +410,42 @@ export function executeEnemyTurnSystem({
 }) {
   if (state.enemyHp <= 0) return;
 
-  if (isAppleBorerEncounterSystem({ state })) {
+  if (state.activeEnemyId === 'appleBorerPair') {
     if (!anyAppleBorerAliveSystem({ state })) return;
+    const behavior = ENEMIES.appleBorerPair?.behavior || {};
+    const debuffWeak = Number(behavior.debuffWeak ?? 1);
+    const debuffVulnerable = Number(behavior.debuffVulnerable ?? 1);
+    const attackBase = Number(behavior.attackBase ?? 6);
+    const buffStrength = Number(behavior.buffStrength ?? 2);
+    const actionList = Array.isArray(behavior.actions) ? behavior.actions : ['debuff', 'attack', 'buff'];
     log('── 苹果蛀虫 的行动 ──');
-    for (let idx = 0; idx < 2; idx += 1) {
+    const n = Array.isArray(state.appleBorerUnitsHp) ? state.appleBorerUnitsHp.length : 0;
+    for (let idx = 0; idx < n; idx += 1) {
       if (state.appleBorerUnitsHp[idx] <= 0) continue;
       if (!state.appleBorerUnitsActionBags[idx].length) {
-        state.appleBorerUnitsActionBags[idx] = createAppleBorerActionBag();
+        state.appleBorerUnitsActionBags[idx] = createAppleBorerActionBag(actionList);
       }
       const action = state.appleBorerUnitsActionBags[idx].shift();
       const unitLabel = `蛀虫 ${idx + 1}`;
       if (action === 'debuff') {
         if (typeof applyPlayerDebuff === 'function') {
-          applyPlayerDebuff('weak', 1, 'appleBorer');
-          applyPlayerDebuff('vulnerable', 1, 'appleBorer');
+          applyPlayerDebuff('weak', debuffWeak, 'appleBorer');
+          applyPlayerDebuff('vulnerable', debuffVulnerable, 'appleBorer');
         }
-        log(`${unitLabel}喷吐酸液：你获得 1 回合虚弱与 1 回合易伤。`);
+        log(`${unitLabel}喷吐酸液：你获得 ${debuffWeak} 回合虚弱与 ${debuffVulnerable} 回合易伤。`);
       } else if (action === 'attack') {
-        const raw = 6 + state.appleBorerUnitsStrength[idx];
+        const raw = attackBase + state.appleBorerUnitsStrength[idx];
         log(`${unitLabel}撕咬：造成 ${raw} 点基础伤害。`);
         damagePlayer(raw, { enemyUnitIndex: idx });
         if (state.phase !== 'playing') return;
       } else {
-        state.appleBorerUnitsStrength[idx] += 2;
-        log(`${unitLabel}躁动：自身力量 +2。`);
+        state.appleBorerUnitsStrength[idx] += buffStrength;
+        log(`${unitLabel}躁动：自身力量 +${buffStrength}。`);
       }
     }
 
     // tick apple borer debuffs at end of enemy turn
-    for (let idx = 0; idx < 2; idx += 1) {
+    for (let idx = 0; idx < n; idx += 1) {
       if (state.appleBorerUnitsWeakTurns[idx] > 0) state.appleBorerUnitsWeakTurns[idx] -= 1;
       if (state.appleBorerUnitsVulnerableTurns[idx] > 0) state.appleBorerUnitsVulnerableTurns[idx] -= 1;
     }
@@ -405,13 +500,32 @@ export function executeEnemyTurnSystem({
     return;
   }
   if (state.activeEnemyId === 'chestMimic') {
+    const behavior = ENEMIES.chestMimic.behavior;
+    const step = state.enemyCycleStep % 3;
+    const cfg = behavior.steps[step] || behavior.steps[0];
+    if (cfg.type === 'escape') {
+      chestMimicEscapeStepSystem({ state, log });
+      tickEnemyDebuffsAfterEnemyTurnSystem({ state });
+      return;
+    }
     chestMimicExecuteTurnSystem({
       state,
       damagePlayer,
       log,
-      behavior: ENEMIES.chestMimic.behavior,
+      behavior,
     });
     tickEnemyDebuffsAfterEnemyTurnSystem({ state });
+    return;
+  }
+  if (state.activeEnemyId === 'goblinGang') {
+    goblinGangExecuteTurnSystem({
+      state,
+      damagePlayer,
+      log,
+      addCardToPlayerHand,
+      applyPlayerDebuff,
+      behavior: ENEMIES.goblinGang?.behavior,
+    });
     return;
   }
 

@@ -31,13 +31,18 @@ export function getNextBattleButtonTextSystem({ state, FLOOR_TYPES }) {
 
 export function getEnemyHpTextSystem({ state, isAppleBorerEncounter }) {
   if (isAppleBorerEncounter) {
-    return `${Math.max(0, state.appleBorerUnitsHp[0])}+${Math.max(0, state.appleBorerUnitsHp[1])}`;
+    return (state.appleBorerUnitsHp || []).map((hp) => Math.max(0, Number(hp || 0))).join('+');
   }
   return String(state.enemyHp);
 }
 
 export function getEnemyMaxHpTextSystem({ state, isAppleBorerEncounter }) {
-  if (isAppleBorerEncounter) return '30+30';
+  if (isAppleBorerEncounter) {
+    const maxArr = Array.isArray(state.appleBorerUnitsMaxHp) && state.appleBorerUnitsMaxHp.length > 0
+      ? state.appleBorerUnitsMaxHp
+      : (state.appleBorerUnitsHp || []).map(() => 30);
+    return maxArr.map((hp) => Math.max(0, Number(hp || 0))).join('+');
+  }
   return String(state.enemyMaxHp);
 }
 

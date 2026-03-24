@@ -17,10 +17,10 @@
 
       <section class="toolbar">
         <button type="button" id="btn-new-battle" class="btn primary">开始新游戏</button>
-        <div class="hud" id="hud" aria-live="polite">
-          <span class="hud-item">回合 <strong id="turn-display">1</strong></span>
-          <span class="hud-item">能量 <strong id="energy-display">3</strong>/<span id="energy-max-display">3</span></span>
-          <span class="hud-item">金币 <strong id="coins-display">99</strong></span>
+        <div class="hud hud--compact" id="hud" aria-live="polite">
+          <span class="hud-item">🪙 <strong id="coins-display">99</strong></span>
+          <span id="energy-display" hidden>3</span>
+          <span id="energy-max-display" hidden>3</span>
         </div>
       </section>
 
@@ -31,9 +31,11 @@
 
       <section class="arena" id="arena-section" aria-label="战斗区域">
         <div class="battle-start-toast" id="battle-start-toast" aria-hidden="true">开始战斗</div>
+        <div class="turn-badge">回合 <strong id="turn-display">1</strong></div>
         <div class="arena-board">
           <div class="combatant combatant--player">
             <div class="combatant-label">玩家</div>
+            <div class="combatant-intent-spacer" aria-hidden="true"></div>
             <div class="buff-row" id="player-buffs" aria-label="玩家增益"></div>
             <div class="hp-strip" id="player-hp-strip">
               <div class="hp-bar-outer" id="player-hp-bar-shell" aria-hidden="true">
@@ -109,7 +111,10 @@
       </div>
 
       <section class="hand-section" id="hand-section">
-        <h2>手牌 <span class="hint">点击打出（消耗能量）；费用不足无法打出</span></h2>
+        <h2 class="hand-head">
+          <span>手牌 <span class="hint">点击打出（消耗能量）；费用不足无法打出</span></span>
+          <span class="hand-energy" id="energy-orbs" aria-label="能量"></span>
+        </h2>
         <div class="hand" id="hand"></div>
       </section>
 
@@ -307,7 +312,11 @@
         </div>
       </div>
     </div>
-    <div class="site-watermark" aria-hidden="true">WennanZhang</div>
+    <a
+      class="site-watermark"
+      href="https://github.com/hentrain233/slaythespire_cursorTest"
+      title="https://github.com/hentrain233/slaythespire_cursorTest"
+    >WennanZhang</a>
     <script src="data/card-config.js"></script>
     <script src="data/blessing-config.js"></script>
     <script type="module" src="main.js"></script>

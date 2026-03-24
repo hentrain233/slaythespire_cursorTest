@@ -49,7 +49,7 @@ export function payArcaneKindlingSystem({
   if (!fuelCard) return false;
   state.exhaustPile.push(fuelCard);
   log(`奥术薪柴：消耗「${fuelCard.name}」作为打出代价。`);
-  return true;
+  return { paid: true, fuelIndex: selected, fuelCard };
 }
 
 export function moveVoidCardsFromHandToExhaustSystem({ state, log }) {

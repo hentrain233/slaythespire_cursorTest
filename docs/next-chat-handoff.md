@@ -1,120 +1,124 @@
 # Next Chat Handoff
 
-## Project Direction
-- Keep modular architecture:
-  - logic in `systems/*`
-  - content/data in `data/*`
-  - UI composition in `ui/*`
-  - orchestration in `game.js`
-- Avoid expanding monolithic logic in `game.js`.
+## Current Snapshot
+- Browser card roguelike prototype with modular architecture:
+  - runtime orchestration: `game.js`
+  - state/loop: `core/state.js`, `core/gameLoop.js`
+  - gameplay logic: `systems/*`
+  - content/tuning: `data/*`
+  - UI composition: `ui/*`, `styles.css`
+- GitHub repo already created and pushed:
+  - `https://github.com/hentrain233/slaythespire_cursorTest`
 
-## Core Runtime Structure
-- State: `core/state.js`
-- Run flow / node advance: `core/gameLoop.js`
-- Combat + enemy AI: `systems/combatSystem.js`, `systems/enemySystem.js`
-- Enemy intent UI text: `systems/enemyIntentSystem.js`
-- Reward generation: `systems/rewardSystem.js`
-- Blessings: `systems/blessingSystem.js`
-- UI cache/render: `ui/dom.js`, `ui/render.js`
+## Major Systems Implemented
 
-## Important Data Files
-- Cards: `data/card-config.js`
-- Blessings + relic defs extension: `data/blessing-config.js`
-- Enemies (HP + behavior config): `data/enemies.js`
-- Event ids/pools: `data/eventDefs.js`
-- Probability tuning: `data/probabilities.js`
-
-## Major Features Implemented
-
-### Character / Deck / Rewards
-- Character select before first blessing.
-- Warrior starter deck is active.
-- Post-combat card reward now supports:
-  - normal / elite / boss source profiles
-  - upgraded card chance (config-driven)
-- Added warrior cards:
-  - `heavyStrike`, `jealousy`, `boomerang`, `bloodletting`, `championMight`
-
-### Battle Reward Flow UI
-- Victory now enters a **battle loot frame** in selection area.
-- Loot frame has:
-  - card reward entry button
-  - relic reward entry button (if any)
-  - skip options
-- Card reward UI has explicit skip button.
-- When loot is fully resolved (take/skip), flow continues to next node.
-
-### Route Generation
-- Route length is fixed at 9 nodes.
+### Route / Floor Flow
+- Route length is now **10** nodes.
 - Fixed nodes:
   - index 0: blessing
+  - index 4: shop
   - index -2: camp
   - index -1: boss
-- Elite can only appear at index -3 or -4.
-- At least 2 normal nodes guaranteed.
-- Event node has chance to become normal battle.
+- Event node can convert to normal battle via probability config.
+
+### Battle / Reward Flow
+- Battle victory enters unified loot frame in selection UI.
+- Loot frame supports card reward and relic reward entry.
+- Skip/continue flow is supported and routes to next node.
+- Event rewards (at least part of event branches) now reuse reward UI path via `queueEventRewards(...)`.
+
+### Shop System
+- Shop node integrated.
+- Offers:
+  - 4 random cards
+  - 3 random relics
+  - paid upgrade service
+  - paid purge service
+- Service costs scale per use in run.
+- Shop rules in `data/shopConfig.js`; rarity/price ranges in `data/probabilities.js`.
 
 ### Enemies
-- Enemy base data and behavior config are now in `data/enemies.js`.
-- `systems/enemySystem.js` and `systems/enemyIntentSystem.js` interpret that config.
-- Elite enemies:
-  - `witheredToad`
-  - `lihuabird`
-- Elite encounter selection now prefers unseen elites first (like normals).
+- Data-driven definitions in `data/enemies.js`.
+- Pools currently include:
+  - normal: includes `chestMimic` now
+  - elite: includes `lihuabird`, `gargoyle`
+  - boss: includes `diablo`, `witheredToad`
+- New mechanics added:
+  - Gargoyle (`gargoyle`) with `slowPerCard`
+  - Chest mimic (`chestMimic`) block/strike-steal/escape behavior
 
-### Enemy Mechanics Added
-- Withered Toad:
-  - wither card injection pattern
-  - spreading effect on unblocked damage
-- Lihuabird:
-  - threshold-based strength drop + pending heal
-  - departing flower status interactions
-- Diablo:
-  - during sleep adds `drowsy` to discard each enemy turn
-  - `drowsy` left in hand at turn end adds weak next turn start
+### Events
+- Event definitions now data-driven in `data/eventDefs.js` (title/desc/options/numbers).
+- Existing + new events:
+  - well
+  - snake
+  - blessing-coin-damage
+  - thorn chest
+  - cultist
+- UI event rendering and branch handling in `ui/eventUI.js`.
+- Runtime event calculations in `systems/eventRuntimeSystem.js`.
 
-### Status / Curse / Keywords
-- Added keyword scaffolding:
-  - `void`
-  - `arcaneKindling`
-- `void`: auto-exhaust from hand at end turn.
-- `arcaneKindling`: requires exhausting valid fuel card before play.
-- Added curse/status cards:
-  - `withered`
-  - `departingFlower`
-  - `drowsy`
-  - `fracture`
-  - `rot`
+### Cards / Relics
+- Cards and upgrades are centralized in `data/card-config.js`.
+- Blessings + relics in `data/blessing-config.js`.
+- Recently added:
+  - curse `madness`
+  - rare skill `polarBlessing`
+  - relic `enlightenment`
+- Relic runtime hooks expanded in `systems/relicSystem.js`.
 
-### Blessings
-- New blessings:
-  - upgrade 3 cards + gain `fracture`
-  - purge 2 cards + gain `rot`
-- Blessing deck picker now supports multi-pick count.
+### Debug Panel
+- DEBUG reward pool expanded:
+  - add 100 coins
+  - full heal
+  - list/buy all relics in debug
+  - existing card pool debug still available
 
-### UX polish
-- Battle start toast exists as horizontal bar in arena frame and fades out.
-- Camp text updated to "go to next node" (not forced boss wording).
+## Recent UX / UI Changes
+- Custom tooltip system for relic/status hover (replaces native title for those areas).
+- Bottom watermark `WennanZhang` added with breathing glow animation.
+- README upgraded into external-facing showcase version.
 
-## Probability Centralization
-All major probability knobs are now in `data/probabilities.js`:
-- route node weights
-- event->battle conversion chance
-- reward rarity weights by source
-- upgraded reward chance
-- rare event chance
-- well failure chance
+## Important Recent Behavior Fixes
+- Debuff timing fixed:
+  - weak/vulnerable decrement moved to end turn timing so turn-end applied debuffs persist properly into next player turn.
+- Chest mimic escape now enters a visible settlement frame with continue button (instead of feeling stuck).
+- Event options now disable when HP is insufficient for specified risk cases (well/thorn chest).
+
+## In-Progress (Not Yet Pushed At Time Of This Handoff)
+- Files modified locally:
+  - `game.js`
+  - `styles.css`
+  - `systems/turnSystem.js`
+- These local edits include:
+  - mobile white-flash mitigation attempt (blend-mode downgrade on mobile)
+  - draw/discard fly-card animation scaffolding
+  - moving draw/discard/exhaust pile buttons into battle frame corners
+  - animation lock to disable End Turn during animation
+- If next chat starts from GitHub version, **these three local changes may be missing unless committed/pushed first**.
+
+## Key Data Files To Tune
+- Global tuning: `data/tuning.js`
+- Probabilities and shop pricing: `data/probabilities.js`
+- Shop structure: `data/shopConfig.js`
+- Events: `data/eventDefs.js`
+- Enemies and pools: `data/enemies.js`
+- Cards/upgrades: `data/card-config.js`
+- Relics/blessings: `data/blessing-config.js`
 
 ## Known Caveats / Watch Areas
-- `game.js` is still large and contains orchestration + some runtime glue.
-- Some card effects still depend on runtime checks in `game.js` (`discardEntireHand` callback logic, etc.).
-- Enemy behavior became data-driven, but special-state transitions still partly hardcoded in `game.js` damage handling.
+- `game.js` is still very large and continues to carry orchestration + residual mechanics.
+- Some newer mechanics were integrated quickly; regression checks needed around:
+  - event battle exit routing
+  - chest mimic escape/kill outcomes
+  - madness self-reflect edge cases
+  - tooltip consistency (some legacy `title` may remain in non-core elements)
 
-## Suggested Next Steps
-- Continue extracting `game.js` glue into systems:
-  - battle loot flow system
-  - hand curse end-turn processor
-  - battle intro toast trigger hooks
-- Further data-drive apple borer unit stats/actions from `data/enemies.js`.
-- Optional: unify all tuneable constants into `data/probabilities.js` or a `data/tuning.js`.
+## Suggested Next Steps For Next Chat
+- Finish/verify draw+discard animation end-to-end across desktop/mobile.
+- Push pending local animation changes to GitHub after validation.
+- Continue slimming `game.js` by extracting:
+  - animation controller
+  - battle settlement flow
+  - special enemy post-action handlers
 

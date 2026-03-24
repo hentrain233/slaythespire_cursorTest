@@ -74,6 +74,7 @@ export function createGameLoop(deps) {
     state.shopCardOffers = [];
     state.shopRelicOffers = [];
     state.shopServiceUsage = { purge: 0, upgrade: 0 };
+    state.debugForcedEnemyByFloor = {};
     state.selectedCharacterId = null;
     state.battleExitNextEncounterFloorOverride = null;
     state.relicFirstDamageNegateAvailable = false;

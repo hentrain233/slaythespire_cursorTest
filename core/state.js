@@ -100,7 +100,7 @@ export function createState({ createStartingRunDeck, INITIAL_ENERGY_MAX, PLAYER_
     playerMaxHp: PLAYER_MAX_HP,
     enemyHp: 60,
     enemyMaxHp: 60,
-    /** @type {'grayRat' | 'slime' | 'diablo' | 'appleBorerPair' | 'moltingSnake' | 'witheredToad' | 'lihuabird' | 'gargoyle' | 'chestMimic'} */
+    /** @type {'grayRat' | 'slime' | 'diablo' | 'appleBorerPair' | 'goblinGang' | 'moltingSnake' | 'witheredToad' | 'lihuabird' | 'gargoyle' | 'chestMimic'} */
     activeEnemyId: 'grayRat',
     /** 当前路线进度：下一场要打的层索引 0..MAP_FLOOR_COUNT-1；胜利后 +1 */
     nextEncounterFloor: 0,
@@ -112,6 +112,8 @@ export function createState({ createStartingRunDeck, INITIAL_ENERGY_MAX, PLAYER_
     playerWeakTurns: 0,
     /** 玩家易伤剩余回合（受到伤害增加；回合结束递减） */
     playerVulnerableTurns: 0,
+    /** 玩家脆弱剩余回合（仅卡牌获得的格挡降低） */
+    playerFragileTurns: 0,
     /** 敌人虚弱剩余回合 */
     enemyWeakTurns: 0,
     /** 敌人易伤剩余回合 */
@@ -158,6 +160,10 @@ export function createState({ createStartingRunDeck, INITIAL_ENERGY_MAX, PLAYER_
     appleBorerUnitsVulnerableTurns: [0, 0],
     /** 苹果蛀虫：两只单位各自的三行动随机不重复袋 */
     appleBorerUnitsActionBags: [[], []],
+    /** 多单位战：每个单位的最大生命 */
+    appleBorerUnitsMaxHp: [30, 30],
+    /** 多单位战：每个单位的类型（如地精） */
+    appleBorerUnitKinds: [],
     /** 苹果蛀虫：下一次拖拽攻击牌的手牌索引 */
     pendingAttackDragHandIndex: null,
     /** 当前选择的角色 */
@@ -176,6 +182,12 @@ export function createState({ createStartingRunDeck, INITIAL_ENERGY_MAX, PLAYER_
     pendingRelicRewardId: null,
     /** 下回合开始时施加给玩家的虚弱层数 */
     pendingPlayerWeakOnNextTurn: 0,
+    /** 下回合开始时额外获得的能量（来自种子） */
+    pendingSeedEnergyNextTurn: 0,
+    /** 下回合开始时额外抽牌数（来自种子） */
+    pendingSeedDrawNextTurn: 0,
+    /** 本回合已播种数量（用于限制单回合上限） */
+    plantedSeedsThisTurn: 0,
     /** 本局可掉落卡池（templateId） */
     runRewardPoolTemplateIds: [],
     /** 本局可掉落遗物池（每个遗物最多获得一次） */
@@ -186,6 +198,8 @@ export function createState({ createStartingRunDeck, INITIAL_ENERGY_MAX, PLAYER_
     shopRelicOffers: [],
     /** 商店：本局服务使用次数（用于涨价） */
     shopServiceUsage: { purge: 0, upgrade: 0 },
+    /** DEBUG：按层强制遇敌（floorIndex -> enemyId） */
+    debugForcedEnemyByFloor: {},
     /** 当前战斗是否精英战 */
     inEliteBattle: false,
     /** 敌人本玩家回合累计受伤（用于离花鸟阈值判定） */
@@ -202,6 +216,14 @@ export function createState({ createStartingRunDeck, INITIAL_ENERGY_MAX, PLAYER_
     chestMimicEscaped: false,
     /** 宝箱怪：累计偷走金币 */
     chestMimicStolenCoins: 0,
+    /** 本场战斗结束时额外恢复生命（由能力牌累积） */
+    battleEndHealBonus: 0,
+    /** 本场战斗结束时额外获得金币（由能力牌累积） */
+    battleEndBonusCoins: 0,
+    /** 本回合内临时力量修正（下回合开始时撤销） */
+    tempStrengthDeltaThisTurn: 0,
+    /** 本回合内临时坚固修正（下回合开始时撤销） */
+    tempFortitudeDeltaThisTurn: 0,
   };
 }
 

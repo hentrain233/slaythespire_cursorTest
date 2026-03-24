@@ -20,8 +20,14 @@ export const CHARACTER_DEFS = {
     id: CHARACTER_IDS.NATURE_MAGE,
     name: '自然法师',
     cubeColor: 'green',
-    starterDeck: [],
-    comingSoon: true,
+    starterDeck: [
+      ...Array(4).fill('strike'),
+      ...Array(5).fill('defend'),
+      'growth',
+      'newBranch',
+      'fallingLeaf',
+    ],
+    comingSoon: false,
   },
 };
 
